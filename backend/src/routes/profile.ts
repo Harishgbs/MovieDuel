@@ -18,14 +18,37 @@ router.get('/', authenticateToken, async (req: AuthRequest, res: Response) => {
   }
 });
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 router.put('/', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const { username, avatar } = req.body;
     const updateData: Record<string, string> = {};
 
     if (typeof username === 'string' && username.trim()) {
-      updateData.username = username.trim();
-      updateData.usernameLower = username.trim().toLowerCase();
+      const cleanName = username.trim().replace(/\s+/g, ' ');
+      if (cleanName.length < 3 || cleanName.length > 20) {
+        res.status(400).json({ message: 'Name must be between 3 and 20 characters' });
+        return;
+      }
+      const usernameLower = cleanName.toLowerCase();
+      const taken = await User.findOne({
+        _id: { $ne: req.userId },
+        $or: [
+          { usernameLower },
+          { username: { $regex: new RegExp(`^${escapeRegex(cleanName)}$`, 'i') } },
+        ],
+      }).select('_id');
+
+      if (taken) {
+        res.status(409).json({ message: 'This username is already taken. Please choose another.' });
+        return;
+      }
+
+      updateData.username = cleanName;
+      updateData.usernameLower = usernameLower;
     }
     if (typeof avatar === 'string' && avatar.trim()) {
       updateData.avatar = avatar.trim();

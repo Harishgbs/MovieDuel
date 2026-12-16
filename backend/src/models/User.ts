@@ -24,12 +24,14 @@ const userSchema = new Schema<IUser>(
     username: {
       type: String,
       required: [true, 'Name is required'],
+      unique: true,
       trim: true,
       minlength: [3, 'Name must be at least 3 characters'],
       maxlength: [20, 'Name must be at most 20 characters'],
     },
     usernameLower: {
       type: String,
+      required: true,
       unique: true,
       lowercase: true,
       trim: true,

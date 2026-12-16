@@ -35,8 +35,21 @@ export async function connectDB(): Promise<void> {
           await usersCollection.dropIndex('email_1');
           console.log('Dropped legacy users.email_1 index');
         }
-      } catch {
-        // Collection may not exist yet; safe to ignore
+        // Backfill usernameLower for any legacy users and ensure unique index
+        const legacyUsers = await usersCollection
+          .find({ $or: [{ usernameLower: { $exists: false } }, { usernameLower: null }] })
+          .toArray();
+        for (const doc of legacyUsers) {
+          if (typeof doc.username === 'string' && doc.username.trim()) {
+            await usersCollection.updateOne(
+              { _id: doc._id },
+              { $set: { usernameLower: doc.username.trim().toLowerCase() } }
+            );
+          }
+        }
+        await usersCollection.createIndex({ usernameLower: 1 }, { unique: true });
+      } catch (idxErr) {
+        console.warn('User index migration note:', idxErr);
       }
       return;
     } catch (error) {

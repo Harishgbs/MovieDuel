@@ -1,25 +1,51 @@
-import { useState, FormEvent } from 'react';
+import { useState, useEffect, FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { api } from '../lib/api';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
-import { Gamepad2, AlertCircle } from 'lucide-react';
+import { Gamepad2, AlertCircle, CheckCircle2 } from 'lucide-react';
 
 export function Signup() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const { signup } = useAuth();
   const navigate = useNavigate();
 
+  useEffect(() => {
+    const trimmed = username.trim();
+    if (trimmed.length < 3) {
+      setUsernameStatus('idle');
+      return;
+    }
+
+    setUsernameStatus('checking');
+    const timer = setTimeout(() => {
+      api.auth
+        .checkUsername(trimmed)
+        .then((res) => setUsernameStatus(res.available ? 'available' : 'taken'))
+        .catch(() => setUsernameStatus('idle'));
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [username]);
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
 
-    if (username.trim().length < 3 || username.trim().length > 20) {
+    const clean = username.trim();
+    if (clean.length < 3 || clean.length > 20) {
       setError('Name must be between 3 and 20 characters');
+      return;
+    }
+
+    if (usernameStatus === 'taken') {
+      setError('This username is already taken. Please choose another.');
       return;
     }
 
@@ -36,7 +62,7 @@ export function Signup() {
     setLoading(true);
 
     try {
-      await signup(username.trim(), password);
+      await signup(clean, password);
       navigate('/dashboard');
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Signup failed';
@@ -57,7 +83,7 @@ export function Signup() {
             <span className="text-2xl font-bold gradient-text">Movie Duel</span>
           </Link>
           <h1 className="text-2xl font-bold">Create Account</h1>
-          <p className="text-gray-400 mt-1">Just pick a name and password to play</p>
+          <p className="text-gray-400 mt-1">Just pick a unique name and password to play</p>
         </div>
 
         <form onSubmit={handleSubmit} className="glass rounded-2xl p-6 space-y-4">
@@ -68,16 +94,28 @@ export function Signup() {
             </div>
           )}
 
-          <Input
-            label="Name"
-            type="text"
-            value={username}
-            onChange={(e) => setUsername(e.target.value)}
-            placeholder="MovieFan42"
-            required
-            minLength={3}
-            maxLength={20}
-          />
+          <div>
+            <Input
+              label="Name (Unique)"
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="MovieFan42"
+              required
+              minLength={3}
+              maxLength={20}
+            />
+            {usernameStatus === 'available' && (
+              <p className="text-xs text-duel-success mt-1 flex items-center gap-1">
+                <CheckCircle2 size={12} /> Username is available
+              </p>
+            )}
+            {usernameStatus === 'taken' && (
+              <p className="text-xs text-red-400 mt-1 flex items-center gap-1">
+                <AlertCircle size={12} /> This username is already taken
+              </p>
+            )}
+          </div>
 
           <Input
             label="Password"
@@ -98,7 +136,13 @@ export function Signup() {
             required
           />
 
-          <Button type="submit" loading={loading} className="w-full" size="lg">
+          <Button
+            type="submit"
+            loading={loading}
+            disabled={usernameStatus === 'taken'}
+            className="w-full"
+            size="lg"
+          >
             Create Account
           </Button>
         </form>

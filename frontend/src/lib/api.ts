@@ -152,6 +152,10 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(data),
       }),
+    checkUsername: (username: string) =>
+      request<{ available: boolean; message?: string }>(
+        `/auth/check-username?username=${encodeURIComponent(username)}`
+      ),
     me: () => request<{ user: User }>('/auth/me'),
   },
   profile: {

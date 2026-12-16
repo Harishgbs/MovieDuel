@@ -19,10 +19,34 @@ function serializeUser(user: IUser) {
   };
 }
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+router.get('/check-username', async (req: Request, res: Response) => {
+  try {
+    const raw = typeof req.query.username === 'string' ? req.query.username.trim() : '';
+    if (raw.length < 3) {
+      res.json({ available: false, message: 'Name must be at least 3 characters' });
+      return;
+    }
+    const usernameLower = raw.toLowerCase();
+    const existing = await User.findOne({
+      $or: [
+        { usernameLower },
+        { username: { $regex: new RegExp(`^${escapeRegex(raw)}$`, 'i') } },
+      ],
+    }).select('_id');
+    res.json({ available: !existing });
+  } catch {
+    res.status(500).json({ message: 'Failed to check availability' });
+  }
+});
+
 router.post('/signup', async (req: Request, res: Response) => {
   try {
     const { username, password } = req.body;
-    const trimmedName = typeof username === 'string' ? username.trim() : '';
+    const trimmedName = typeof username === 'string' ? username.trim().replace(/\s+/g, ' ') : '';
 
     if (!trimmedName || !password) {
       res.status(400).json({ message: 'Name and password are required' });
@@ -40,10 +64,15 @@ router.post('/signup', async (req: Request, res: Response) => {
     }
 
     const usernameLower = trimmedName.toLowerCase();
-    const existingUser = await User.findOne({ usernameLower });
+    const existingUser = await User.findOne({
+      $or: [
+        { usernameLower },
+        { username: { $regex: new RegExp(`^${escapeRegex(trimmedName)}$`, 'i') } },
+      ],
+    });
 
     if (existingUser) {
-      res.status(409).json({ message: 'Name is already taken' });
+      res.status(409).json({ message: 'This username is already taken. Please choose another.' });
       return;
     }
 
