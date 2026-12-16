@@ -43,6 +43,14 @@ export interface CastOption {
   gender: 'male' | 'female' | 'unknown';
 }
 
+export interface ActorSuggestion {
+  id: string;
+  name: string;
+  industry: Exclude<MovieIndustry, 'all'> | 'other';
+  source: 'tmdb' | 'wikipedia' | 'catalog';
+  subtitle?: string;
+}
+
 export interface MovieDetails {
   id: string;
   title: string;
@@ -81,7 +89,7 @@ export interface MaskedAnswers {
 
 export interface Guess {
   playerId: string;
-  category: 'hero' | 'heroine' | 'movie';
+  category: 'hero' | 'heroine' | 'movie' | 'any';
   guess: string;
   correct: boolean;
   timestamp: string;
@@ -178,7 +186,7 @@ export interface SinglePlayerGuessResponse {
   correct: boolean;
   alreadySolved?: boolean;
   timedOut?: boolean;
-  category: 'hero' | 'heroine' | 'movie';
+  category: 'hero' | 'heroine' | 'movie' | 'any';
   points: number;
   score: number;
   answer?: string;
@@ -210,7 +218,7 @@ export interface DailyGuessResponse {
   correct: boolean;
   alreadySolved?: boolean;
   timedOut?: boolean;
-  category: 'hero' | 'heroine' | 'movie';
+  category: 'hero' | 'heroine' | 'movie' | 'any';
   points: number;
   score: number;
   answer?: string;

@@ -11,6 +11,7 @@ const categoryLabels: Record<string, string> = {
   hero: 'Hero',
   heroine: 'Heroine',
   movie: 'Movie',
+  any: 'Guess',
 };
 
 export function GuessHistory({ guesses }: GuessHistoryProps) {

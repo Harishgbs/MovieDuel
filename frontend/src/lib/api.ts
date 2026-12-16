@@ -4,6 +4,7 @@ import {
   LeaderboardEntry,
   IndustryInfo,
   MovieSuggestion,
+  ActorSuggestion,
   MovieDetails,
   SinglePlayerStartResponse,
   SinglePlayerGuessResponse,
@@ -171,7 +172,7 @@ export const api = {
   },
   daily: {
     get: () => request<DailyChallengeResponse>('/daily'),
-    guess: (data: { category: 'hero' | 'heroine' | 'movie'; guess: string }) =>
+    guess: (data: { guess: string; category?: 'hero' | 'heroine' | 'movie' }) =>
       request<DailyGuessResponse>('/daily/guess', {
         method: 'POST',
         body: JSON.stringify(data),
@@ -195,22 +196,28 @@ export const api = {
   },
   movies: {
     industries: () => request<{ industries: IndustryInfo[] }>('/movies/industries'),
-    search: (q: string, industry: string = 'all') =>
+    actors: (q: string = '', industry: string = 'all') =>
+      request<{ actors: ActorSuggestion[] }>(
+        `/movies/actors?q=${encodeURIComponent(q)}&industry=${encodeURIComponent(industry)}`
+      ),
+    search: (q: string, industry: string = 'all', actor: string = '') =>
       request<{ suggestions: MovieSuggestion[] }>(
-        `/movies/search?q=${encodeURIComponent(q)}&industry=${encodeURIComponent(industry)}`
+        `/movies/search?q=${encodeURIComponent(q)}&industry=${encodeURIComponent(industry)}${
+          actor ? `&actor=${encodeURIComponent(actor)}` : ''
+        }`
       ),
     details: (id: string) =>
       request<{ movie: MovieDetails }>(`/movies/${encodeURIComponent(id)}/details`),
   },
   singlePlayer: {
-    start: (data: { industry: string; timeLimit?: number }) =>
+    start: (data: { industry: string; timeLimit?: number; actor?: string }) =>
       request<SinglePlayerStartResponse>('/single-player/start', {
         method: 'POST',
         body: JSON.stringify(data),
       }),
     guess: (
       sessionId: string,
-      data: { category: 'hero' | 'heroine' | 'movie'; guess: string }
+      data: { guess: string; category?: 'hero' | 'heroine' | 'movie' }
     ) =>
       request<SinglePlayerGuessResponse>(`/single-player/${sessionId}/guess`, {
         method: 'POST',

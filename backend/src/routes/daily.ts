@@ -5,7 +5,7 @@ import { DailyChallenge, IDailyChallenge } from '../models/DailyChallenge';
 import { MatchHistory } from '../models/MatchHistory';
 import { User } from '../models/User';
 import { getDailySeedMovie } from '../services/movieService';
-import { maskAnswer, isGuessMatch, revealOneLetter } from '../utils/gameText';
+import { maskAnswer, isGuessMatch, revealOneLetter, matchAnyUnsolvedCategory } from '../utils/gameText';
 
 const router = Router();
 const DAILY_TIME_LIMIT = 120;
@@ -156,8 +156,13 @@ router.post('/guess', authenticateToken, async (req: AuthRequest, res: Response)
       guess?: string;
     };
 
-    if (!category || !['hero', 'heroine', 'movie'].includes(category) || !guess?.trim()) {
-      res.status(400).json({ message: 'Category and guess are required' });
+    if (!guess?.trim()) {
+      res.status(400).json({ message: 'Guess is required' });
+      return;
+    }
+
+    if (category && !['hero', 'heroine', 'movie'].includes(category)) {
+      res.status(400).json({ message: 'Invalid category' });
       return;
     }
 
@@ -213,7 +218,7 @@ router.post('/guess', authenticateToken, async (req: AuthRequest, res: Response)
       return;
     }
 
-    if (attempt.solvedCategories.includes(category)) {
+    if (category && attempt.solvedCategories.includes(category)) {
       res.json({
         correct: true,
         alreadySolved: true,
@@ -228,7 +233,13 @@ router.post('/guess', authenticateToken, async (req: AuthRequest, res: Response)
       return;
     }
 
-    const isCorrect = isGuessMatch(guess, daily.answers[category], category);
+    const matchedCategory: 'hero' | 'heroine' | 'movie' | null = category
+      ? isGuessMatch(guess, daily.answers[category], category)
+        ? category
+        : null
+      : matchAnyUnsolvedCategory(guess, daily.answers, attempt.solvedCategories);
+
+    const isCorrect = matchedCategory !== null;
     attempt.guessesCount += 1;
 
     await User.findByIdAndUpdate(req.userId, {
@@ -240,10 +251,10 @@ router.post('/guess', authenticateToken, async (req: AuthRequest, res: Response)
 
     let points = 0;
     let updatedStreak = 0;
-    if (isCorrect) {
-      points = category === 'movie' ? 20 : 10;
-      attempt.solvedCategories.push(category);
-      attempt.maskedAnswers[category] = daily.answers[category];
+    if (isCorrect && matchedCategory) {
+      points = matchedCategory === 'movie' ? 20 : 10;
+      attempt.solvedCategories.push(matchedCategory);
+      attempt.maskedAnswers[matchedCategory] = daily.answers[matchedCategory];
 
       if (attempt.solvedCategories.length === 3) {
         points += 10;
@@ -287,10 +298,10 @@ router.post('/guess', authenticateToken, async (req: AuthRequest, res: Response)
 
     res.json({
       correct: isCorrect,
-      category,
+      category: matchedCategory || category || 'any',
       points,
       score: attempt.score,
-      answer: isCorrect ? daily.answers[category] : undefined,
+      answer: isCorrect && matchedCategory ? daily.answers[matchedCategory] : undefined,
       maskedAnswers: attempt.maskedAnswers,
       solvedCategories: attempt.solvedCategories,
       finished: Boolean(attempt.completedAt),

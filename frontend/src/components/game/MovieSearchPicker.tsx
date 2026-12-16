@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
-import { IndustryInfo, MovieSuggestion, CastOption } from '../../types';
+import { IndustryInfo, MovieSuggestion, CastOption, ActorSuggestion } from '../../types';
 import { Input } from '../ui/Input';
-import { Search, Film, Loader2, Sparkles, Users } from 'lucide-react';
+import { Search, Film, Loader2, Sparkles, Users, UserCheck, X } from 'lucide-react';
 
 interface MovieSearchPickerProps {
   industry: string;
@@ -34,6 +34,17 @@ export function MovieSearchPicker({
   onChange,
 }: MovieSearchPickerProps) {
   const [industries, setIndustries] = useState<IndustryInfo[]>(DEFAULT_INDUSTRIES);
+
+  // Actor filter state
+  const [actorQuery, setActorQuery] = useState('');
+  const [actorOptions, setActorOptions] = useState<ActorSuggestion[]>([]);
+  const [selectedActor, setSelectedActor] = useState<ActorSuggestion | null>(null);
+  const [showActorDropdown, setShowActorDropdown] = useState(false);
+  const [searchingActors, setSearchingActors] = useState(false);
+  const actorSeqRef = useRef(0);
+  const actorWrapperRef = useRef<HTMLDivElement>(null);
+
+  // Movie search state
   const [suggestions, setSuggestions] = useState<MovieSuggestion[]>([]);
   const [showDropdown, setShowDropdown] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -50,9 +61,7 @@ export function MovieSearchPicker({
       .then((res) => {
         if (res.industries?.length) setIndustries(res.industries);
       })
-      .catch(() => {
-        // Keep defaults
-      });
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -60,11 +69,34 @@ export function MovieSearchPicker({
       if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
         setShowDropdown(false);
       }
+      if (actorWrapperRef.current && !actorWrapperRef.current.contains(e.target as Node)) {
+        setShowActorDropdown(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  // Load / search actors
+  useEffect(() => {
+    const seq = ++actorSeqRef.current;
+    const timer = setTimeout(async () => {
+      setSearchingActors(true);
+      try {
+        const res = await api.movies.actors(actorQuery.trim(), industry);
+        if (seq !== actorSeqRef.current) return;
+        setActorOptions(res.actors || []);
+      } catch {
+        if (seq === actorSeqRef.current) setActorOptions([]);
+      } finally {
+        if (seq === actorSeqRef.current) setSearchingActors(false);
+      }
+    }, actorQuery.trim() ? 250 : 0);
+
+    return () => clearTimeout(timer);
+  }, [actorQuery, industry]);
+
+  // Search movies (either global/industry or filtered by selectedActor)
   useEffect(() => {
     if (skipSearchRef.current) {
       skipSearchRef.current = false;
@@ -72,7 +104,9 @@ export function MovieSearchPicker({
     }
 
     const query = movie.trim();
-    if (!query) {
+    const actorParam = selectedActor?.id || '';
+
+    if (!query && !actorParam) {
       setSuggestions([]);
       setSearchWarning('');
       return;
@@ -83,23 +117,37 @@ export function MovieSearchPicker({
       setSearching(true);
       setSearchWarning('');
       try {
-        const res = await api.movies.search(query, industry);
+        const res = await api.movies.search(query, industry, actorParam);
         if (seq !== searchSeqRef.current) return;
         setSuggestions(res.suggestions || []);
         setShowDropdown(true);
       } catch {
         if (seq !== searchSeqRef.current) return;
         setSuggestions([]);
-        setSearchWarning('Online search unavailable right now — you can still enter Movie, Hero & Heroine manually.');
+        setSearchWarning(
+          'Online search unavailable right now — you can still enter Movie, Hero & Heroine manually.'
+        );
       } finally {
         if (seq === searchSeqRef.current) {
           setSearching(false);
         }
       }
-    }, 250);
+    }, actorParam && !query ? 50 : 250);
 
     return () => clearTimeout(timer);
-  }, [movie, industry]);
+  }, [movie, industry, selectedActor]);
+
+  const handleSelectActor = (actor: ActorSuggestion) => {
+    setSelectedActor(actor);
+    setActorQuery('');
+    setShowActorDropdown(false);
+    setShowDropdown(true);
+  };
+
+  const handleClearActor = () => {
+    setSelectedActor(null);
+    setSuggestions([]);
+  };
 
   const handleSelectSuggestion = async (item: MovieSuggestion) => {
     skipSearchRef.current = true;
@@ -147,7 +195,10 @@ export function MovieSearchPicker({
               <button
                 key={ind.id}
                 type="button"
-                onClick={() => onIndustryChange(ind.id)}
+                onClick={() => {
+                  onIndustryChange(ind.id);
+                  setSelectedActor(null);
+                }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                   industry === ind.id
                     ? 'bg-duel-purple text-white shadow-md shadow-duel-purple/25'
@@ -161,9 +212,100 @@ export function MovieSearchPicker({
         </div>
       )}
 
+      {/* Actor Filter */}
+      <div ref={actorWrapperRef} className="relative">
+        <label className="block text-sm font-medium text-gray-300 mb-1.5">
+          Filter by Actor (Optional)
+        </label>
+
+        {selectedActor ? (
+          <div className="flex items-center justify-between bg-duel-purple/15 border border-duel-purple/40 rounded-xl px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <UserCheck size={16} className="text-duel-purple-light" />
+              <span className="text-sm font-semibold text-white">{selectedActor.name}</span>
+              <span className="text-xs text-duel-purple-light">
+                (showing only their movies)
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleClearActor}
+              className="text-gray-400 hover:text-white p-1"
+              title="Clear actor filter"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <div className="relative">
+              <Users size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500" />
+              <input
+                type="text"
+                value={actorQuery}
+                onFocus={() => setShowActorDropdown(true)}
+                onChange={(e) => {
+                  setActorQuery(e.target.value);
+                  setShowActorDropdown(true);
+                }}
+                placeholder="Search an actor (e.g. Vimal, Vijay, Prabhas, Trisha)..."
+                className="w-full pl-10 pr-10 py-2 bg-duel-dark border border-duel-border rounded-xl text-sm text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-duel-purple/50 focus:border-duel-purple"
+              />
+              {searchingActors && (
+                <Loader2
+                  size={15}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-duel-purple-light animate-spin"
+                />
+              )}
+            </div>
+
+            {actorOptions.length > 0 && !actorQuery.trim() && (
+              <div className="flex flex-wrap gap-1.5">
+                {actorOptions.slice(0, 8).map((actor) => (
+                  <button
+                    key={actor.id}
+                    type="button"
+                    onClick={() => handleSelectActor(actor)}
+                    className="px-2.5 py-1 rounded-lg bg-duel-dark border border-duel-border text-xs text-gray-300 hover:border-duel-purple hover:text-white transition-colors"
+                  >
+                    {actor.name}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {showActorDropdown && actorQuery.trim() && actorOptions.length > 0 && (
+              <div className="absolute z-40 mt-1 w-full bg-duel-card border border-duel-border rounded-xl shadow-2xl max-h-52 overflow-y-auto">
+                {actorOptions.map((actor) => (
+                  <button
+                    key={actor.id}
+                    type="button"
+                    onClick={() => handleSelectActor(actor)}
+                    className="w-full flex items-center justify-between px-3.5 py-2.5 text-left hover:bg-duel-purple/20 transition-colors border-b border-duel-border/40 last:border-none"
+                  >
+                    <div>
+                      <p className="text-sm font-medium text-white">{actor.name}</p>
+                      <p className="text-xs text-gray-400">
+                        {actor.subtitle || 'Actor'} · {actor.industry}
+                      </p>
+                    </div>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-duel-purple/20 text-duel-purple-light uppercase">
+                      {actor.source}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Movie Search */}
       <div ref={wrapperRef} className="relative">
         <label className="block text-sm font-medium text-gray-300 mb-1.5">
-          Movie Name (type to search online)
+          {selectedActor
+            ? `Movies starring ${selectedActor.name}`
+            : 'Movie Name (type to search online)'}
         </label>
         <div className="relative">
           <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500" />
@@ -174,7 +316,11 @@ export function MovieSearchPicker({
               if (suggestions.length > 0) setShowDropdown(true);
             }}
             onChange={(e) => onChange({ movie: e.target.value, hero, heroine })}
-            placeholder="Type a movie title (e.g. Baahubali, Leo, Inception)..."
+            placeholder={
+              selectedActor
+                ? `Filter ${selectedActor.name}'s movies or pick below...`
+                : 'Type a movie title (e.g. Baahubali, Leo, Inception)...'
+            }
             className="w-full pl-10 pr-10 py-2.5 bg-duel-dark border border-duel-border rounded-xl text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-duel-purple/50 focus:border-duel-purple"
             required
           />
@@ -222,9 +368,7 @@ export function MovieSearchPicker({
         )}
       </div>
 
-      {searchWarning && (
-        <p className="text-xs text-amber-400">{searchWarning}</p>
-      )}
+      {searchWarning && <p className="text-xs text-amber-400">{searchWarning}</p>}
 
       {loadingDetails && (
         <p className="flex items-center gap-1.5 text-xs text-duel-accent">
@@ -258,7 +402,10 @@ export function MovieSearchPicker({
           </p>
           <div className="flex flex-wrap gap-1.5">
             {castOptions.map((c) => (
-              <div key={c.name} className="inline-flex items-center gap-1 bg-duel-card border border-duel-border rounded-lg px-2 py-1 text-xs">
+              <div
+                key={c.name}
+                className="inline-flex items-center gap-1 bg-duel-card border border-duel-border rounded-lg px-2 py-1 text-xs"
+              >
                 <span className="text-gray-200">{c.name}</span>
                 <button
                   type="button"

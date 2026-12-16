@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { PageLayout } from '../components/layout/PageLayout';
 import { Card } from '../components/ui/Card';
@@ -10,8 +10,20 @@ import { useTimer } from '../hooks/useTimer';
 import { useAuth } from '../context/AuthContext';
 import { sounds } from '../lib/sound';
 import { api } from '../lib/api';
-import { IndustryInfo, MaskedAnswers, Hint, Guess } from '../types';
-import { ArrowLeft, Clock, Crown, Lightbulb, RefreshCw, Sparkles, Zap } from 'lucide-react';
+import { IndustryInfo, ActorSuggestion, MaskedAnswers, Hint, Guess } from '../types';
+import {
+  ArrowLeft,
+  Clock,
+  Crown,
+  Lightbulb,
+  RefreshCw,
+  Sparkles,
+  Zap,
+  Users,
+  UserCheck,
+  X,
+  Loader2,
+} from 'lucide-react';
 
 const DEFAULT_INDUSTRIES: IndustryInfo[] = [
   { id: 'all', label: 'All Industries', languageCode: null },
@@ -29,6 +41,13 @@ export function SinglePlayer() {
   const [industries, setIndustries] = useState<IndustryInfo[]>(DEFAULT_INDUSTRIES);
   const [selectedIndustry, setSelectedIndustry] = useState('all');
   const [timeLimit, setTimeLimit] = useState(120);
+
+  // Actor filter
+  const [actorQuery, setActorQuery] = useState('');
+  const [actorOptions, setActorOptions] = useState<ActorSuggestion[]>([]);
+  const [selectedActor, setSelectedActor] = useState<ActorSuggestion | null>(null);
+  const [searchingActors, setSearchingActors] = useState(false);
+  const actorSeqRef = useRef(0);
 
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [status, setStatus] = useState<'setup' | 'playing' | 'won' | 'lost'>('setup');
@@ -52,6 +71,22 @@ export function SinglePlayer() {
       })
       .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    const seq = ++actorSeqRef.current;
+    const timer = setTimeout(async () => {
+      setSearchingActors(true);
+      try {
+        const res = await api.movies.actors(actorQuery.trim(), selectedIndustry);
+        if (seq === actorSeqRef.current) setActorOptions(res.actors || []);
+      } catch {
+        if (seq === actorSeqRef.current) setActorOptions([]);
+      } finally {
+        if (seq === actorSeqRef.current) setSearchingActors(false);
+      }
+    }, actorQuery.trim() ? 250 : 0);
+    return () => clearTimeout(timer);
+  }, [actorQuery, selectedIndustry]);
 
   const refreshProfile = useCallback(() => {
     api.auth
@@ -87,6 +122,7 @@ export function SinglePlayer() {
       const res = await api.singlePlayer.start({
         industry: selectedIndustry,
         timeLimit,
+        actor: selectedActor?.id || '',
       });
       setSessionId(res.sessionId);
       setMaskedAnswers(res.maskedAnswers);
@@ -106,11 +142,11 @@ export function SinglePlayer() {
     }
   };
 
-  const handleGuess = async (category: 'hero' | 'heroine' | 'movie', guess: string) => {
+  const handleGuess = async (guess: string) => {
     if (!sessionId || status !== 'playing') return;
     setError('');
     try {
-      const res = await api.singlePlayer.guess(sessionId, { category, guess });
+      const res = await api.singlePlayer.guess(sessionId, { guess });
       if (res.correct) sounds.correct();
       else sounds.wrong();
 
@@ -118,7 +154,7 @@ export function SinglePlayer() {
         ...prev,
         {
           playerId: user?.id || '',
-          category,
+          category: res.category,
           guess: res.correct && res.answer ? res.answer : guess,
           correct: res.correct,
           timestamp: new Date().toISOString(),
@@ -180,7 +216,7 @@ export function SinglePlayer() {
               <div>
                 <h1 className="text-2xl font-bold">Single Player</h1>
                 <p className="text-sm text-gray-400">
-                  Guess the Hero, Heroine, and Movie before the timer ends
+                  Guess the Hero, Heroine, and Movie in one box before time runs out
                 </p>
               </div>
             </div>
@@ -201,7 +237,10 @@ export function SinglePlayer() {
                     <button
                       key={ind.id}
                       type="button"
-                      onClick={() => setSelectedIndustry(ind.id)}
+                      onClick={() => {
+                        setSelectedIndustry(ind.id);
+                        setSelectedActor(null);
+                      }}
                       className={`px-3 py-2 rounded-lg text-xs font-medium transition-all ${
                         selectedIndustry === ind.id
                           ? 'bg-duel-purple text-white shadow-md shadow-duel-purple/25'
@@ -212,6 +251,64 @@ export function SinglePlayer() {
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  Filter by Actor (Optional)
+                </label>
+                {selectedActor ? (
+                  <div className="flex items-center justify-between bg-duel-purple/15 border border-duel-purple/40 rounded-xl px-3.5 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <UserCheck size={16} className="text-duel-purple-light" />
+                      <span className="text-sm font-semibold">{selectedActor.name}</span>
+                      <span className="text-xs text-duel-purple-light">movies only</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedActor(null)}
+                      className="text-gray-400 hover:text-white"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="relative">
+                      <Users size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-500" />
+                      <input
+                        type="text"
+                        value={actorQuery}
+                        onChange={(e) => setActorQuery(e.target.value)}
+                        placeholder="Search any actor (e.g. Vimal, Vijay, Prabhas, Trisha)..."
+                        className="w-full pl-10 pr-10 py-2 bg-duel-dark border border-duel-border rounded-xl text-sm text-white placeholder-gray-500 outline-none focus:ring-2 focus:ring-duel-purple/50 focus:border-duel-purple"
+                      />
+                      {searchingActors && (
+                        <Loader2
+                          size={15}
+                          className="absolute right-3.5 top-1/2 -translate-y-1/2 text-duel-purple-light animate-spin"
+                        />
+                      )}
+                    </div>
+                    {actorOptions.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {actorOptions.slice(0, 8).map((actor) => (
+                          <button
+                            key={actor.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedActor(actor);
+                              setActorQuery('');
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-duel-dark border border-duel-border text-xs text-gray-300 hover:border-duel-purple hover:text-white transition-colors"
+                          >
+                            {actor.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div>
@@ -259,6 +356,11 @@ export function SinglePlayer() {
           </button>
 
           <div className="flex items-center gap-3">
+            {selectedActor && (
+              <span className="text-xs px-2.5 py-1 rounded-lg bg-duel-purple/20 text-duel-purple-light">
+                {selectedActor.name}
+              </span>
+            )}
             <div
               className={`flex items-center gap-2 glass rounded-lg px-3 py-1.5 ${
                 time > 60 ? 'text-duel-success' : time > 30 ? 'text-duel-gold' : 'text-duel-danger'
@@ -300,23 +402,7 @@ export function SinglePlayer() {
         </div>
 
         {status === 'playing' && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <GuessPanel
-              category="hero"
-              onSubmit={handleGuess}
-              disabled={solvedCategories.includes('hero')}
-            />
-            <GuessPanel
-              category="heroine"
-              onSubmit={handleGuess}
-              disabled={solvedCategories.includes('heroine')}
-            />
-            <GuessPanel
-              category="movie"
-              onSubmit={handleGuess}
-              disabled={solvedCategories.includes('movie')}
-            />
-          </div>
+          <GuessPanel onSubmit={handleGuess} solvedCategories={solvedCategories} />
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -327,7 +413,10 @@ export function SinglePlayer() {
                 <h3 className="font-semibold">Clues &amp; Hints</h3>
               </div>
               <span className="text-xs text-gray-400">
-                Letter Hints left: <strong className="text-duel-accent">{maxHints - hintsUsed}/{maxHints}</strong>
+                Letter Hints left:{' '}
+                <strong className="text-duel-accent">
+                  {maxHints - hintsUsed}/{maxHints}
+                </strong>
               </span>
             </div>
 

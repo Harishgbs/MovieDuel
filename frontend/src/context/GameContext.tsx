@@ -46,7 +46,7 @@ interface GameContextValue {
     isPublic?: boolean
   ) => void;
   joinRoom: (code: string) => void;
-  submitGuess: (category: 'hero' | 'heroine' | 'movie', guess: string) => void;
+  submitGuess: (guess: string, category?: 'hero' | 'heroine' | 'movie') => void;
   setRoundMovie: (hero: string, heroine: string, movie: string) => void;
   sendHint: (label: string, value: string) => void;
   revealLetterHint: (category: 'hero' | 'heroine' | 'movie') => void;
@@ -219,7 +219,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       'guess:result',
       (data: {
         playerId: string;
-        category: 'hero' | 'heroine' | 'movie';
+        category: 'hero' | 'heroine' | 'movie' | 'any';
         guess: string;
         correct: boolean;
         points: number;
@@ -506,8 +506,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
   );
 
   const submitGuess = useCallback(
-    (category: 'hero' | 'heroine' | 'movie', guess: string) => {
-      socket.emit('guess:submit', { roomCode: game.roomCode, category, guess });
+    (guess: string, category?: 'hero' | 'heroine' | 'movie') => {
+      socket.emit('guess:submit', { roomCode: game.roomCode, guess, category });
     },
     [socket, game.roomCode]
   );

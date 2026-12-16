@@ -1,3 +1,5 @@
+import { stripBrackets } from '../utils/gameText';
+
 export type MovieIndustry =
   | 'all'
   | 'hollywood'
@@ -38,6 +40,14 @@ export interface MovieSuggestion {
 export interface CastOption {
   name: string;
   gender: 'male' | 'female' | 'unknown';
+}
+
+export interface ActorSuggestion {
+  id: string;
+  name: string;
+  industry: Exclude<MovieIndustry, 'all'> | 'other';
+  source: 'tmdb' | 'wikipedia' | 'catalog';
+  subtitle?: string;
 }
 
 export interface MovieDetails {
@@ -291,6 +301,8 @@ interface CacheEntry<T> {
 }
 
 const searchCache = new Map<string, CacheEntry<MovieSuggestion[]>>();
+const actorSearchCache = new Map<string, CacheEntry<ActorSuggestion[]>>();
+const actorMoviesCache = new Map<string, CacheEntry<MovieSuggestion[]>>();
 const detailsCache = new Map<string, CacheEntry<MovieDetails>>();
 const categoryPoolCache = new Map<string, CacheEntry<string[]>>();
 
@@ -401,13 +413,13 @@ function extractTmdbHeroAndHeroine(cast: TmdbCastMember[]): {
     sorted.find((c) => c.name !== maleLead?.name);
 
   const castOptions: CastOption[] = sorted.slice(0, 8).map((c) => ({
-    name: c.name,
+    name: stripBrackets(c.name),
     gender: c.gender === 2 ? 'male' : c.gender === 1 ? 'female' : 'unknown',
   }));
 
   return {
-    hero: maleLead?.name || '',
-    heroine: femaleLead?.name || '',
+    hero: stripBrackets(maleLead?.name || ''),
+    heroine: stripBrackets(femaleLead?.name || ''),
     castOptions,
   };
 }
@@ -426,7 +438,7 @@ async function searchTmdb(
     .slice(0, 8)
     .map((m) => ({
       id: `tmdb:${m.id}`,
-      title: m.title,
+      title: stripBrackets(m.title),
       year: m.release_date ? m.release_date.slice(0, 4) : '',
       industry: (m.original_language && LANGUAGE_TO_INDUSTRY[m.original_language]) || 'other',
       posterUrl: m.poster_path ? `https://image.tmdb.org/t/p/w92${m.poster_path}` : undefined,
@@ -441,7 +453,8 @@ async function getTmdbDetails(tmdbId: string, apiKey: string): Promise<MovieDeta
   const { hero, heroine, castOptions } = extractTmdbHeroAndHeroine(cast);
   const ind = (data.original_language && LANGUAGE_TO_INDUSTRY[data.original_language]) || 'other';
   const year = data.release_date ? data.release_date.slice(0, 4) : '';
-  const director = data.credits?.crew?.find((c) => c.job === 'Director')?.name || '';
+  const director = stripBrackets(data.credits?.crew?.find((c) => c.job === 'Director')?.name || '');
+  const cleanTitle = stripBrackets(data.title);
 
   const hints: { label: string; value: string }[] = [{ label: 'Industry', value: industryLabel(ind) }];
   if (year) hints.push({ label: 'Release Year', value: year });
@@ -450,12 +463,12 @@ async function getTmdbDetails(tmdbId: string, apiKey: string): Promise<MovieDeta
     hints.push({ label: 'Genre', value: data.genres.slice(0, 2).map((g) => g.name).join(', ') });
   }
   if (data.overview) {
-    hints.push({ label: 'Plot Clue', value: maskPlotClue(data.overview, data.title, hero, heroine) });
+    hints.push({ label: 'Plot Clue', value: maskPlotClue(data.overview, cleanTitle, hero, heroine) });
   }
 
   return {
     id: `tmdb:${data.id}`,
-    title: data.title,
+    title: cleanTitle,
     hero,
     heroine,
     year,
@@ -486,7 +499,7 @@ interface WikipediaQueryResponse {
 }
 
 function cleanWikiFilmTitle(title: string): string {
-  return title.replace(/\s*\((?:\d{4}\s+)?(?:[A-Za-z-]+\s+)?film\)\s*$/i, '').trim();
+  return stripBrackets(title);
 }
 
 function detectIndustryFromText(text: string): Exclude<MovieIndustry, 'all'> | 'other' {
@@ -606,7 +619,7 @@ function parseStarringFromWikitext(wikitext: string): string[] {
   for (let line of lines) {
     line = line.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, '$2');
     line = line.replace(/\[\[([^\]]+)\]\]/g, '$1');
-    line = line.replace(/['{}[\]]/g, '').trim();
+    line = stripBrackets(line.replace(/['{}[\]]/g, ''));
     if (!line || line.length < 2 || line.length > 45) continue;
     if (/^(see list|various|cast|starring)$/i.test(line)) continue;
     if (!names.includes(line)) names.push(line);
@@ -662,25 +675,30 @@ async function resolveHeroAndHeroineFromNames(
     let hero = '';
     let heroine = '';
     const castOptions: CastOption[] = [];
-    for (const name of names) {
+    for (const rawName of names) {
+      const name = stripBrackets(rawName);
+      if (!name) continue;
       const lower = name.toLowerCase();
       const gender =
         genderByLowerName.get(lower) ||
-        Array.from(genderByLowerName.entries()).find(([k]) => k.includes(lower) || lower.includes(k))?.[1] ||
+        Array.from(genderByLowerName.entries()).find(([k]) => {
+          const cleanK = stripBrackets(k);
+          return cleanK.includes(lower) || lower.includes(cleanK);
+        })?.[1] ||
         'unknown';
       castOptions.push({ name, gender });
       if (!hero && gender === 'male') hero = name;
       else if (!heroine && gender === 'female') heroine = name;
     }
 
-    if (!hero) hero = names[0];
-    if (!heroine) heroine = names.find((n) => n !== hero) || '';
+    if (!hero) hero = stripBrackets(names[0] || '');
+    if (!heroine) heroine = stripBrackets(names.find((n) => stripBrackets(n) !== hero) || '');
     return { hero, heroine, castOptions };
   } catch {
     return {
-      hero: names[0] || '',
-      heroine: names[1] || '',
-      castOptions: names.map((n) => ({ name: n, gender: 'unknown' })),
+      hero: stripBrackets(names[0] || ''),
+      heroine: stripBrackets(names[1] || ''),
+      castOptions: names.map((n) => ({ name: stripBrackets(n), gender: 'unknown' })),
     };
   }
 }
@@ -733,6 +751,306 @@ async function getWikipediaMovieDetails(pageTitle: string): Promise<MovieDetails
   };
 }
 
+function getCatalogActors(query: string, industry: MovieIndustry): ActorSuggestion[] {
+  const q = query.trim().toLowerCase();
+  const counts = new Map<string, { industry: Exclude<MovieIndustry, 'all'>; count: number }>();
+
+  for (const m of CURATED_CATALOG) {
+    if (industry !== 'all' && m.industry !== industry) continue;
+    for (const person of [m.hero, m.heroine]) {
+      const clean = stripBrackets(person);
+      if (!clean) continue;
+      if (q && !clean.toLowerCase().includes(q)) continue;
+      const existing = counts.get(clean);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        counts.set(clean, { industry: m.industry, count: 1 });
+      }
+    }
+  }
+
+  return Array.from(counts.entries())
+    .sort((a, b) => b[1].count - a[1].count)
+    .slice(0, 12)
+    .map(([name, info]) => ({
+      id: `actor:${name}`,
+      name,
+      industry: info.industry,
+      source: 'catalog',
+      subtitle: `${info.count} featured film${info.count > 1 ? 's' : ''}`,
+    }));
+}
+
+export async function searchActors(
+  query: string,
+  rawIndustry?: string
+): Promise<ActorSuggestion[]> {
+  const industry = normalizeIndustry(rawIndustry);
+  const trimmed = query.trim();
+  const catalogActors = getCatalogActors(trimmed, industry);
+
+  if (!trimmed) {
+    return catalogActors;
+  }
+
+  const cacheKey = `actors:${industry}:${trimmed.toLowerCase()}`;
+  const cached = getCached(actorSearchCache, cacheKey);
+  if (cached) return cached;
+
+  const tmdbKey = getTmdbKey();
+  if (tmdbKey) {
+    try {
+      const url = `${TMDB_BASE}/search/person?api_key=${encodeURIComponent(tmdbKey)}&query=${encodeURIComponent(trimmed)}&include_adult=false&page=1`;
+      const data = await fetchJson<{
+        results?: { id: number; name: string; known_for_department?: string }[];
+      }>(url);
+      const tmdbActors: ActorSuggestion[] = (data.results || [])
+        .filter((p) => !p.known_for_department || p.known_for_department === 'Acting')
+        .slice(0, 8)
+        .map((p) => ({
+          id: `tmdbperson:${p.id}:${stripBrackets(p.name)}`,
+          name: stripBrackets(p.name),
+          industry: industry !== 'all' ? industry : 'other',
+          source: 'tmdb',
+          subtitle: 'Actor',
+        }));
+      if (tmdbActors.length > 0) {
+        setCached(actorSearchCache, cacheKey, tmdbActors, 5 * 60 * 1000);
+        return tmdbActors;
+      }
+    } catch {
+      // Fallback to Wikipedia
+    }
+  }
+
+  const results: ActorSuggestion[] = [...catalogActors];
+  const seen = new Set(results.map((a) => a.name.toLowerCase()));
+
+  try {
+    const indWord = industry !== 'all' ? ` ${INDUSTRY_KEYWORDS[industry]}` : '';
+    const gsrsearch = `${trimmed}${indWord} actor`;
+    const url = `${WIKIPEDIA_API}?action=query&generator=search&gsrsearch=${encodeURIComponent(gsrsearch)}&gsrlimit=10&prop=extracts&exintro=1&explaintext=1&exsentences=1&format=json`;
+    const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
+    const pages = Object.values(data.query?.pages || {}).sort(
+      (a, b) => (a.index ?? 99) - (b.index ?? 99)
+    );
+
+    for (const p of pages) {
+      const ext = (p.extract || '').toLowerCase();
+      if (!/\b(actor|actress|filmography)\b/.test(ext)) continue;
+      if (/filmography/i.test(p.title)) continue;
+      const cleanName = stripBrackets(p.title);
+      if (!cleanName || seen.has(cleanName.toLowerCase())) continue;
+
+      const detectedInd = detectIndustryFromText(ext);
+      if (industry !== 'all' && detectedInd !== 'other' && detectedInd !== industry) {
+        continue;
+      }
+
+      seen.add(cleanName.toLowerCase());
+      results.push({
+        id: `wikiactor:${p.title}`,
+        name: cleanName,
+        industry: detectedInd !== 'other' ? detectedInd : industry !== 'all' ? industry : 'other',
+        source: 'wikipedia',
+        subtitle: /\bactress\b/.test(ext) ? 'Actress' : 'Actor',
+      });
+    }
+  } catch (err) {
+    console.warn('Wikipedia actor search failed:', err);
+  }
+
+  const finalActors = results.slice(0, 12);
+  if (finalActors.length > 0) {
+    setCached(actorSearchCache, cacheKey, finalActors, 5 * 60 * 1000);
+  }
+  return finalActors;
+}
+
+interface WikiParseResponse {
+  parse?: {
+    sections?: { index: string; line: string }[];
+    links?: { ns: number; '*': string; exists?: string }[];
+    wikitext?: { '*': string };
+  };
+}
+
+async function extractFilmsFromWikiPage(
+  pageTitle: string,
+  section?: string
+): Promise<MovieSuggestion[]> {
+  const url = `${WIKIPEDIA_API}?action=parse&page=${encodeURIComponent(pageTitle)}${section ? `&section=${encodeURIComponent(section)}` : ''}&prop=wikitext&format=json`;
+  const data = await fetchJson<WikiParseResponse>(url, { 'User-Agent': USER_AGENT });
+  const wt = data.parse?.wikitext?.['*'] || '';
+  const matches = [...wt.matchAll(/''\[\[([^\]|]+)(?:\|([^\]]+))?\]\]''/g)];
+  const films: MovieSuggestion[] = [];
+  const seen = new Set<string>();
+
+  for (const m of matches) {
+    const wikiPage = m[1].trim();
+    const display = stripBrackets(m[2] || m[1]);
+    if (!display || seen.has(display.toLowerCase())) continue;
+    if (/award|filmography|festival|television/i.test(wikiPage)) continue;
+    seen.add(display.toLowerCase());
+    films.push({
+      id: `wiki:${wikiPage}`,
+      title: display,
+      year: extractYearFromText(wikiPage),
+      industry: 'other',
+      source: 'wikipedia',
+    });
+  }
+
+  return films;
+}
+
+async function resolveWikiActorPage(actorName: string, industry: MovieIndustry): Promise<string | null> {
+  const indWord = industry !== 'all' ? ` ${INDUSTRY_KEYWORDS[industry]}` : '';
+  const url = `${WIKIPEDIA_API}?action=query&generator=search&gsrsearch=${encodeURIComponent(`${actorName}${indWord} actor`)}&gsrlimit=5&prop=extracts&exintro=1&explaintext=1&exsentences=1&format=json`;
+  const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
+  const pages = Object.values(data.query?.pages || {}).sort(
+    (a, b) => (a.index ?? 99) - (b.index ?? 99)
+  );
+  const match = pages.find((p) => {
+    const ext = (p.extract || '').toLowerCase();
+    return /\b(actor|actress)\b/.test(ext) && !/filmography/i.test(p.title);
+  });
+  return match?.title || null;
+}
+
+export async function getMoviesByActor(
+  actorIdOrName: string,
+  query: string = '',
+  rawIndustry?: string
+): Promise<MovieSuggestion[]> {
+  const industry = normalizeIndustry(rawIndustry);
+  const rawActor = actorIdOrName.trim();
+  if (!rawActor) return [];
+
+  let actorName = rawActor;
+  let wikiPage: string | null = null;
+  let tmdbPersonId: string | null = null;
+
+  if (rawActor.startsWith('wikiactor:')) {
+    wikiPage = rawActor.slice(10);
+    actorName = stripBrackets(wikiPage);
+  } else if (rawActor.startsWith('actor:')) {
+    actorName = stripBrackets(rawActor.slice(6));
+  } else if (rawActor.startsWith('tmdbperson:')) {
+    const parts = rawActor.split(':');
+    tmdbPersonId = parts[1] || null;
+    actorName = stripBrackets(parts.slice(2).join(':'));
+  } else {
+    actorName = stripBrackets(rawActor);
+  }
+
+  const cacheKey = `${rawActor.toLowerCase()}:${industry}`;
+  let allActorMovies = getCached(actorMoviesCache, cacheKey);
+
+  if (!allActorMovies) {
+    const collected: MovieSuggestion[] = [];
+    const seen = new Set<string>();
+    const addUnique = (item: MovieSuggestion) => {
+      const k = item.title.toLowerCase();
+      if (seen.has(k)) return;
+      seen.add(k);
+      collected.push(item);
+    };
+
+    // 1. Curated catalog matches
+    const lowerActor = actorName.toLowerCase();
+    for (const m of CURATED_CATALOG) {
+      if (industry !== 'all' && m.industry !== industry) continue;
+      if (
+        m.hero.toLowerCase().includes(lowerActor) ||
+        m.heroine.toLowerCase().includes(lowerActor) ||
+        lowerActor.includes(m.hero.toLowerCase()) ||
+        lowerActor.includes(m.heroine.toLowerCase())
+      ) {
+        addUnique({
+          id: m.id,
+          title: m.title,
+          year: m.year,
+          industry: m.industry,
+          source: 'catalog',
+          hero: m.hero,
+          heroine: m.heroine,
+        });
+      }
+    }
+
+    // 2. TMDB person credits if available
+    const tmdbKey = getTmdbKey();
+    if (tmdbKey && tmdbPersonId) {
+      try {
+        const url = `${TMDB_BASE}/person/${encodeURIComponent(tmdbPersonId)}/movie_credits?api_key=${encodeURIComponent(tmdbKey)}`;
+        const credits = await fetchJson<{ cast?: TmdbMovieResult[] }>(url);
+        const targetLang = industry !== 'all' ? INDUSTRY_TO_LANGUAGE[industry] : null;
+        for (const m of (credits.cast || []).filter((x) => (targetLang ? x.original_language === targetLang : true))) {
+          addUnique({
+            id: `tmdb:${m.id}`,
+            title: stripBrackets(m.title),
+            year: m.release_date ? m.release_date.slice(0, 4) : '',
+            industry: (m.original_language && LANGUAGE_TO_INDUSTRY[m.original_language]) || 'other',
+            posterUrl: m.poster_path ? `https://image.tmdb.org/t/p/w92${m.poster_path}` : undefined,
+            source: 'tmdb',
+          });
+        }
+      } catch {
+        // Fallback to Wikipedia
+      }
+    }
+
+    // 3. Wikipedia actor filmography
+    try {
+      const targetWikiPage = wikiPage || (await resolveWikiActorPage(actorName, industry));
+      if (targetWikiPage) {
+        const secRes = await fetchJson<WikiParseResponse>(
+          `${WIKIPEDIA_API}?action=parse&page=${encodeURIComponent(targetWikiPage)}&prop=sections&format=json`,
+          { 'User-Agent': USER_AGENT }
+        );
+        const filmSection = (secRes.parse?.sections || []).find((s) =>
+          /filmography/i.test(s.line)
+        );
+        if (filmSection) {
+          const linkRes = await fetchJson<WikiParseResponse>(
+            `${WIKIPEDIA_API}?action=parse&page=${encodeURIComponent(targetWikiPage)}&section=${encodeURIComponent(filmSection.index)}&prop=links&format=json`,
+            { 'User-Agent': USER_AGENT }
+          );
+          const dedicatedPage = (linkRes.parse?.links || []).find((l) =>
+            /filmography/i.test(l['*'])
+          )?.['*'];
+
+          const wikiFilms = dedicatedPage
+            ? await extractFilmsFromWikiPage(dedicatedPage)
+            : await extractFilmsFromWikiPage(targetWikiPage, filmSection.index);
+
+          for (const wf of wikiFilms) {
+            addUnique({
+              ...wf,
+              industry: industry !== 'all' ? industry : wf.industry,
+            });
+          }
+        }
+      }
+    } catch (err) {
+      console.warn('Wikipedia filmography lookup failed:', err);
+    }
+
+    allActorMovies = collected;
+    if (allActorMovies.length > 0) {
+      setCached(actorMoviesCache, cacheKey, allActorMovies, 10 * 60 * 1000);
+    }
+  }
+
+  const q = query.trim().toLowerCase();
+  const filtered = q
+    ? allActorMovies.filter((m) => m.title.toLowerCase().includes(q))
+    : allActorMovies;
+  return filtered.slice(0, 25);
+}
+
 function searchCatalog(query: string, industry: MovieIndustry): MovieSuggestion[] {
   const q = query.trim().toLowerCase();
   return CURATED_CATALOG.filter((m) => {
@@ -754,9 +1072,13 @@ function searchCatalog(query: string, industry: MovieIndustry): MovieSuggestion[
 
 export async function searchMovies(
   query: string,
-  rawIndustry?: string
+  rawIndustry?: string,
+  actor?: string
 ): Promise<MovieSuggestion[]> {
   const industry = normalizeIndustry(rawIndustry);
+  if (actor && actor.trim()) {
+    return getMoviesByActor(actor.trim(), query, industry);
+  }
   const trimmed = query.trim();
   if (!trimmed) {
     return searchCatalog('', industry);
@@ -829,7 +1151,7 @@ export async function getMovieDetails(id: string): Promise<MovieDetails | null> 
     const [titleWithYear, castCsv] = id.slice(5).split('::');
     const yearMatch = titleWithYear.match(/\((\d{4})\)$/);
     const year = yearMatch ? yearMatch[1] : '';
-    const title = titleWithYear.replace(/\s*\(\d{4}\)$/, '').trim();
+    const title = stripBrackets(titleWithYear);
 
     // Try Wikipedia first for cleaner language/cast metadata, fallback to IMDb cast string
     try {
@@ -927,11 +1249,32 @@ async function getRandomWikipediaCategoryMovie(
 
 export async function getRandomMovie(
   rawIndustry?: string,
-  excludeTitles: string[] = []
+  excludeTitles: string[] = [],
+  actor?: string
 ): Promise<MovieDetails> {
   const industry = normalizeIndustry(rawIndustry);
   const tmdbKey = getTmdbKey();
   const excludedSet = new Set(excludeTitles.map((t) => t.trim().toLowerCase()));
+
+  if (actor && actor.trim()) {
+    try {
+      const actorMovies = await getMoviesByActor(actor.trim(), '', industry);
+      const unseenActorMovies = actorMovies.filter(
+        (m) => !excludedSet.has(m.title.trim().toLowerCase())
+      );
+      const pool = unseenActorMovies.length > 0 ? unseenActorMovies : actorMovies;
+      const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, 6);
+
+      for (const candidate of shuffled) {
+        const det = await getMovieDetails(candidate.id);
+        if (det && det.hero && det.heroine && det.title) {
+          return det;
+        }
+      }
+    } catch (err) {
+      console.warn('Actor random movie failed, falling back:', err);
+    }
+  }
 
   const targetIndustry: Exclude<MovieIndustry, 'all'> =
     industry === 'all'

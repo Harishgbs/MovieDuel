@@ -4,7 +4,7 @@ import { Room, IRoom } from '../models/Room';
 import { User } from '../models/User';
 import { MatchHistory } from '../models/MatchHistory';
 import { generateRoomCode } from '../utils/roomCode';
-import { maskAnswer, normalizeGuess, isGuessMatch, revealOneLetter } from '../utils/gameText';
+import { maskAnswer, normalizeGuess, isGuessMatch, revealOneLetter, matchAnyUnsolvedCategory } from '../utils/gameText';
 import { getRandomMovie } from '../services/movieService';
 
 const ROOM_TTL = 30 * 60 * 1000;
@@ -46,7 +46,7 @@ interface JoinRoomData {
 
 interface SubmitGuessData {
   roomCode: string;
-  category: 'hero' | 'heroine' | 'movie';
+  category?: 'hero' | 'heroine' | 'movie';
   guess: string;
 }
 
@@ -501,7 +501,7 @@ export function gameHandler(io: Server, socket: Socket): void {
     try {
       if (!allowAction(socket.id, 'guess:submit', 350)) return;
       const { roomCode, category, guess } = data;
-      if (!roomCode || !category || !guess?.trim()) return;
+      if (!roomCode || !guess?.trim()) return;
 
       const code = roomCode.trim().toUpperCase();
       const room = await Room.findOne({ code }).select('+answers');
@@ -513,16 +513,32 @@ export function gameHandler(io: Server, socket: Socket): void {
         return;
       }
 
-      const alreadySolved = room.guesses.some(
-        (g) => g.playerId.toString() === userId && g.category === category && g.correct
+      const solvedCategories = Array.from(
+        new Set(
+          room.guesses
+            .filter(
+              (g) =>
+                g.playerId.toString() === userId &&
+                g.correct &&
+                (g.category === 'hero' || g.category === 'heroine' || g.category === 'movie')
+            )
+            .map((g) => g.category as 'hero' | 'heroine' | 'movie')
+        )
       );
-      if (alreadySolved) return;
 
-      const isCorrect = isGuessMatch(guess, room.answers[category], category);
+      if (category && solvedCategories.includes(category)) return;
+
+      const matchedCategory: 'hero' | 'heroine' | 'movie' | null = category
+        ? isGuessMatch(guess, room.answers[category], category)
+          ? category
+          : null
+        : matchAnyUnsolvedCategory(guess, room.answers, solvedCategories);
+
+      const isCorrect = matchedCategory !== null;
 
       room.guesses.push({
         playerId: new mongoose.Types.ObjectId(userId),
-        category,
+        category: matchedCategory || category || 'any',
         guess: guess.trim(),
         correct: isCorrect,
         timestamp: new Date(),
@@ -536,16 +552,11 @@ export function gameHandler(io: Server, socket: Socket): void {
       });
 
       let points = 0;
-      if (isCorrect) {
-        points = category === 'movie' ? 20 : 10;
+      if (isCorrect && matchedCategory) {
+        points = matchedCategory === 'movie' ? 20 : 10;
 
-        const solvedCategories = new Set(
-          room.guesses
-            .filter((g) => g.playerId.toString() === userId && g.correct)
-            .map((g) => g.category)
-        );
-
-        if (solvedCategories.size === 3) {
+        const updatedSolved = new Set([...solvedCategories, matchedCategory]);
+        if (updatedSolved.size === 3) {
           points += 10;
         }
 
@@ -557,11 +568,11 @@ export function gameHandler(io: Server, socket: Socket): void {
 
       io.to(code).emit('guess:result', {
         playerId: userId,
-        category,
+        category: matchedCategory || category || 'any',
         guess: guess.trim(),
         correct: isCorrect,
         points,
-        answer: isCorrect ? room.answers[category] : undefined,
+        answer: isCorrect && matchedCategory ? room.answers[matchedCategory] : undefined,
         maskedAnswers: buildMaskedAnswers(room),
         scores: getScoresObject(room),
       });

@@ -16,7 +16,7 @@ export interface ISinglePlayerGame extends Document {
   hints: { label: string; value: string }[];
   solvedCategories: ('hero' | 'heroine' | 'movie')[];
   guesses: {
-    category: 'hero' | 'heroine' | 'movie';
+    category: 'hero' | 'heroine' | 'movie' | 'any';
     guess: string;
     correct: boolean;
     timestamp: Date;
@@ -51,7 +51,7 @@ const singlePlayerGameSchema = new Schema<ISinglePlayerGame>(
     solvedCategories: [{ type: String, enum: ['hero', 'heroine', 'movie'] }],
     guesses: [
       {
-        category: { type: String, enum: ['hero', 'heroine', 'movie'] },
+        category: { type: String, enum: ['hero', 'heroine', 'movie', 'any'] },
         guess: String,
         correct: Boolean,
         timestamp: { type: Date, default: Date.now },

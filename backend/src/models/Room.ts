@@ -10,7 +10,7 @@ export interface IHint {
 
 export interface IGuess {
   playerId: mongoose.Types.ObjectId;
-  category: 'hero' | 'heroine' | 'movie';
+  category: 'hero' | 'heroine' | 'movie' | 'any';
   guess: string;
   correct: boolean;
   timestamp: Date;
@@ -136,7 +136,7 @@ const roomSchema = new Schema<IRoom>(
     guesses: [
       {
         playerId: { type: Schema.Types.ObjectId, ref: 'User' },
-        category: { type: String, enum: ['hero', 'heroine', 'movie'] },
+        category: { type: String, enum: ['hero', 'heroine', 'movie', 'any'] },
         guess: String,
         correct: Boolean,
         timestamp: { type: Date, default: Date.now },

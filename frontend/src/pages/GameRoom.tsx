@@ -116,8 +116,10 @@ export function GameRoom() {
     navigate('/dashboard');
   };
 
-  const solvedCategories = new Set(
-    game.guesses.filter((g) => g.correct).map((g) => g.category)
+  const solvedCategories = new Set<'hero' | 'heroine' | 'movie'>(
+    game.guesses
+      .filter((g) => g.correct && g.category !== 'any')
+      .map((g) => g.category as 'hero' | 'heroine' | 'movie')
   );
 
   const getTimerColor = () => {
@@ -415,23 +417,10 @@ export function GameRoom() {
                 </div>
 
                 {isGuesser && isPlaying && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <GuessPanel
-                      category="hero"
-                      onSubmit={submitGuess}
-                      disabled={solvedCategories.has('hero')}
-                    />
-                    <GuessPanel
-                      category="heroine"
-                      onSubmit={submitGuess}
-                      disabled={solvedCategories.has('heroine')}
-                    />
-                    <GuessPanel
-                      category="movie"
-                      onSubmit={submitGuess}
-                      disabled={solvedCategories.has('movie')}
-                    />
-                  </div>
+                  <GuessPanel
+                    onSubmit={(g) => submitGuess(g)}
+                    solvedCategories={solvedCategories}
+                  />
                 )}
 
                 {isPlaying && (

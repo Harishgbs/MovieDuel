@@ -101,11 +101,11 @@ export function DailyChallenge() {
     }
   }, [time, loading, finished]);
 
-  const handleGuess = async (category: 'hero' | 'heroine' | 'movie', guess: string) => {
+  const handleGuess = async (guess: string) => {
     if (finished) return;
     setError('');
     try {
-      const res = await api.daily.guess({ category, guess });
+      const res = await api.daily.guess({ guess });
       if (res.correct) sounds.correct();
       else sounds.wrong();
 
@@ -113,7 +113,7 @@ export function DailyChallenge() {
         ...prev,
         {
           playerId: user?.id || '',
-          category,
+          category: res.category,
           guess: res.correct && res.answer ? res.answer : guess,
           correct: res.correct,
           timestamp: new Date().toISOString(),
@@ -251,23 +251,7 @@ export function DailyChallenge() {
         </div>
 
         {!finished && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <GuessPanel
-              category="hero"
-              onSubmit={handleGuess}
-              disabled={solvedCategories.includes('hero')}
-            />
-            <GuessPanel
-              category="heroine"
-              onSubmit={handleGuess}
-              disabled={solvedCategories.includes('heroine')}
-            />
-            <GuessPanel
-              category="movie"
-              onSubmit={handleGuess}
-              disabled={solvedCategories.includes('movie')}
-            />
-          </div>
+          <GuessPanel onSubmit={handleGuess} solvedCategories={solvedCategories} />
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

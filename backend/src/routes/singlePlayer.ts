@@ -4,7 +4,7 @@ import { SinglePlayerGame } from '../models/SinglePlayerGame';
 import { MatchHistory } from '../models/MatchHistory';
 import { User } from '../models/User';
 import { getRandomMovie } from '../services/movieService';
-import { maskAnswer, isGuessMatch, revealOneLetter } from '../utils/gameText';
+import { maskAnswer, isGuessMatch, revealOneLetter, matchAnyUnsolvedCategory } from '../utils/gameText';
 
 const router = Router();
 const SESSION_TTL = 30 * 60 * 1000;
@@ -14,6 +14,7 @@ const HINT_COST = 3;
 router.post('/start', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const industry = typeof req.body.industry === 'string' ? req.body.industry : 'all';
+    const actor = typeof req.body.actor === 'string' ? req.body.actor : '';
     const rawLimit = Number(req.body.timeLimit);
     const timeLimit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 30), 300) : 120;
 
@@ -28,7 +29,7 @@ router.post('/start', authenticateToken, async (req: AuthRequest, res: Response)
       .filter((t): t is string => Boolean(t));
     const excludeTitles = Array.from(new Set([...pastTitles, ...recentMovies]));
 
-    const movie = await getRandomMovie(industry, excludeTitles);
+    const movie = await getRandomMovie(industry, excludeTitles, actor);
     const maskedAnswers = {
       hero: maskAnswer(movie.hero),
       heroine: maskAnswer(movie.heroine),
@@ -138,8 +139,13 @@ router.post('/:sessionId/guess', authenticateToken, async (req: AuthRequest, res
       guess?: string;
     };
 
-    if (!category || !['hero', 'heroine', 'movie'].includes(category) || !guess?.trim()) {
-      res.status(400).json({ message: 'Category and guess are required' });
+    if (!guess?.trim()) {
+      res.status(400).json({ message: 'Guess is required' });
+      return;
+    }
+
+    if (category && !['hero', 'heroine', 'movie'].includes(category)) {
+      res.status(400).json({ message: 'Invalid category' });
       return;
     }
 
@@ -173,7 +179,7 @@ router.post('/:sessionId/guess', authenticateToken, async (req: AuthRequest, res
       return;
     }
 
-    if (session.solvedCategories.includes(category)) {
+    if (category && session.solvedCategories.includes(category)) {
       res.json({
         correct: true,
         alreadySolved: true,
@@ -187,10 +193,16 @@ router.post('/:sessionId/guess', authenticateToken, async (req: AuthRequest, res
       return;
     }
 
-    const isCorrect = isGuessMatch(guess, session.answers[category], category);
+    const matchedCategory: 'hero' | 'heroine' | 'movie' | null = category
+      ? isGuessMatch(guess, session.answers[category], category)
+        ? category
+        : null
+      : matchAnyUnsolvedCategory(guess, session.answers, session.solvedCategories);
+
+    const isCorrect = matchedCategory !== null;
 
     session.guesses.push({
-      category,
+      category: matchedCategory || category || 'any',
       guess: guess.trim(),
       correct: isCorrect,
       timestamp: new Date(),
@@ -204,10 +216,10 @@ router.post('/:sessionId/guess', authenticateToken, async (req: AuthRequest, res
     });
 
     let points = 0;
-    if (isCorrect) {
-      points = category === 'movie' ? 20 : 10;
-      session.solvedCategories.push(category);
-      session.maskedAnswers[category] = session.answers[category];
+    if (isCorrect && matchedCategory) {
+      points = matchedCategory === 'movie' ? 20 : 10;
+      session.solvedCategories.push(matchedCategory);
+      session.maskedAnswers[matchedCategory] = session.answers[matchedCategory];
 
       if (session.solvedCategories.length === 3) {
         points += 10;
@@ -239,10 +251,10 @@ router.post('/:sessionId/guess', authenticateToken, async (req: AuthRequest, res
 
     res.json({
       correct: isCorrect,
-      category,
+      category: matchedCategory || category || 'any',
       points,
       score: session.score,
-      answer: isCorrect ? session.answers[category] : undefined,
+      answer: isCorrect && matchedCategory ? session.answers[matchedCategory] : undefined,
       maskedAnswers: session.maskedAnswers,
       solvedCategories: session.solvedCategories,
       status: session.status,

@@ -1,3 +1,7 @@
+export function stripBrackets(value: string): string {
+  return value.replace(/\s*\([^)]*\)/g, '').replace(/\s+/g, ' ').trim();
+}
+
 export function maskAnswer(answer: string): string {
   if (!answer) return '';
   return answer
@@ -30,16 +34,27 @@ export function revealOneLetter(answer: string, currentMasked: string): string {
 }
 
 export function normalizeGuess(value: string): string {
-  return value
+  return stripBrackets(value)
     .toLowerCase()
     .replace(/[.:'"`\-_,!?&]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
-const STOP_WORDS = new Set(['the', 'and', 'of', 'in', 'a', 'an', 'chapter', 'part', 'rise', 'beginning', 'conclusion']);
+const STOP_WORDS = new Set([
+  'the',
+  'and',
+  'of',
+  'in',
+  'a',
+  'an',
+  'chapter',
+  'part',
+  'rise',
+  'beginning',
+  'conclusion',
+]);
 
-// Groups of commonly used names/nicknames/initials that refer to the same person or title
 const ALIAS_GROUPS: string[][] = [
   ['trisha', 'trisha krishnan'],
   ['anushka', 'anushka shetty'],
@@ -134,25 +149,20 @@ export function isGuessMatch(
   const answer = normalizeGuess(rawAnswer);
   if (!guess || !answer) return false;
 
-  // 1. Direct normalized or small typo match
   if (isFuzzyEqual(guess, answer)) return true;
 
-  // 2. Alias group match
   const answerAliases = ALIAS_MAP.get(answer);
   if (answerAliases && answerAliases.has(guess)) return true;
 
-  // 3. Movie subtitle match (e.g. "Pushpa" for "Pushpa: The Rise")
   if (category === 'movie' && rawAnswer.includes(':')) {
     const mainTitle = normalizeGuess(rawAnswer.split(':')[0]);
     if (mainTitle && isFuzzyEqual(guess, mainTitle)) return true;
   }
 
-  // 4. Meaningful token match for actor/actress names (e.g. "Trisha" -> "Trisha Krishnan")
   if (category === 'hero' || category === 'heroine') {
     const guessTokens = guess.split(' ').filter((t) => t.length >= 4 && !STOP_WORDS.has(t));
     const answerTokens = answer.split(' ').filter((t) => t.length >= 4 && !STOP_WORDS.has(t));
 
-    // Guard against matching just "Vijay" for "Vijay Sethupathi" or "Vijay Deverakonda"
     const isAmbiguousFirstName =
       guess === 'vijay' && answerTokens.length > 1 && answer !== 'vijay';
 
@@ -162,7 +172,6 @@ export function isGuessMatch(
       }
     }
 
-    // Multi-word partial match (e.g. "Robert Downey" -> "Robert Downey Jr.")
     if (guessTokens.length >= 2) {
       const allPresent = guessTokens.every((gt) =>
         answerTokens.some((at) => isFuzzyEqual(gt, at))
@@ -172,4 +181,31 @@ export function isGuessMatch(
   }
 
   return false;
+}
+
+export function matchAnyUnsolvedCategory(
+  rawGuess: string,
+  answers: { hero: string; heroine: string; movie: string },
+  solvedCategories: ('hero' | 'heroine' | 'movie')[]
+): 'hero' | 'heroine' | 'movie' | null {
+  const order: ('movie' | 'hero' | 'heroine')[] = ['movie', 'hero', 'heroine'];
+  const unsolved = order.filter((c) => !solvedCategories.includes(c));
+  const normGuess = normalizeGuess(rawGuess);
+  if (!normGuess) return null;
+
+  // Prefer exact normalized match first
+  for (const cat of unsolved) {
+    if (normGuess === normalizeGuess(answers[cat])) {
+      return cat;
+    }
+  }
+
+  // Fallback to smart/alias/fuzzy match
+  for (const cat of unsolved) {
+    if (isGuessMatch(rawGuess, answers[cat], cat)) {
+      return cat;
+    }
+  }
+
+  return null;
 }
