@@ -1,6 +1,6 @@
 import mongoose, { Document, Schema } from 'mongoose';
 
-export type RoomStatus = 'WAITING' | 'PLAYING' | 'FINISHED';
+export type RoomStatus = 'WAITING' | 'CHOOSING' | 'PLAYING' | 'BUZZER' | 'FINISHED';
 
 export interface IHint {
   label: string;
@@ -22,17 +22,40 @@ export interface IGameAnswers {
   movie: string;
 }
 
+export interface IRoundHistoryEntry {
+  round: number;
+  setterId?: mongoose.Types.ObjectId;
+  guesserId?: mongoose.Types.ObjectId;
+  answers: IGameAnswers;
+  pointsEarned: number;
+}
+
+export interface IBuzzerState {
+  activePlayerId?: mongoose.Types.ObjectId | null;
+  attemptedPlayerIds: mongoose.Types.ObjectId[];
+}
+
 export interface IRoom extends Document {
   code: string;
   hostId: mongoose.Types.ObjectId;
-  guestId?: mongoose.Types.ObjectId;
+  guestId?: mongoose.Types.ObjectId | null;
+  setterId?: mongoose.Types.ObjectId | null;
+  guesserId?: mongoose.Types.ObjectId | null;
+  winnerId?: mongoose.Types.ObjectId | null;
+  industry: string;
   status: RoomStatus;
   answers?: IGameAnswers;
+  maskedAnswers?: IGameAnswers;
+  usedMovies: string[];
   guesses: IGuess[];
   hints: IHint[];
   score: Map<string, number>;
   currentRound: number;
   maxRounds: number;
+  roundTimer: number;
+  roundStartedAt?: Date;
+  roundHistory: IRoundHistoryEntry[];
+  buzzer: IBuzzerState;
   createdAt: Date;
   expiresAt: Date;
 }
@@ -56,9 +79,28 @@ const roomSchema = new Schema<IRoom>(
       ref: 'User',
       default: null,
     },
+    setterId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    guesserId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    winnerId: {
+      type: Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
+    industry: {
+      type: String,
+      default: 'all',
+    },
     status: {
       type: String,
-      enum: ['WAITING', 'PLAYING', 'FINISHED'],
+      enum: ['WAITING', 'CHOOSING', 'PLAYING', 'BUZZER', 'FINISHED'],
       default: 'WAITING',
     },
     answers: {
@@ -70,6 +112,12 @@ const roomSchema = new Schema<IRoom>(
       select: false,
       required: false,
     },
+    maskedAnswers: {
+      hero: String,
+      heroine: String,
+      movie: String,
+    },
+    usedMovies: { type: [String], default: [] },
     guesses: [
       {
         playerId: { type: Schema.Types.ObjectId, ref: 'User' },
@@ -88,13 +136,31 @@ const roomSchema = new Schema<IRoom>(
     ],
     score: { type: Map, of: Number, default: new Map() },
     currentRound: { type: Number, default: 1 },
-    maxRounds: { type: Number, default: 1 },
+    maxRounds: { type: Number, default: 2 },
+    roundTimer: { type: Number, default: 120 },
+    roundStartedAt: { type: Date },
+    roundHistory: [
+      {
+        round: Number,
+        setterId: { type: Schema.Types.ObjectId, ref: 'User' },
+        guesserId: { type: Schema.Types.ObjectId, ref: 'User' },
+        answers: {
+          hero: String,
+          heroine: String,
+          movie: String,
+        },
+        pointsEarned: Number,
+      },
+    ],
+    buzzer: {
+      activePlayerId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+      attemptedPlayerIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    },
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true }
 );
 
-roomSchema.index({ code: 1 });
 roomSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 export const Room = mongoose.model<IRoom>('Room', roomSchema);

@@ -10,18 +10,25 @@ import authRoutes from './routes/auth';
 import profileRoutes from './routes/profile';
 import leaderboardRoutes from './routes/leaderboard';
 import roomRoutes from './routes/room';
+import movieRoutes from './routes/movies';
+import singlePlayerRoutes from './routes/singlePlayer';
 import { gameHandler } from './socket/gameHandler';
 import { chatHandler } from './socket/chatHandler';
-import { voiceHandler } from './socket/voiceHandler';
 
 dotenv.config();
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
+
+const allowedOrigins = (process.env.CLIENT_URL || 'http://localhost:5173')
+  .split(',')
+  .map((o) => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
 
 const io = new Server(server, {
   cors: {
-    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    origin: allowedOrigins,
     methods: ['GET', 'POST'],
     credentials: true,
   },
@@ -31,7 +38,7 @@ const io = new Server(server, {
 
 app.use(helmet());
 app.use(cors({
-  origin: process.env.CLIENT_URL || 'http://localhost:5173',
+  origin: allowedOrigins,
   credentials: true,
 }));
 app.use(express.json());
@@ -47,6 +54,8 @@ app.use('/api/auth', authRoutes);
 app.use('/api/profile', profileRoutes);
 app.use('/api/leaderboard', leaderboardRoutes);
 app.use('/api/rooms', roomRoutes);
+app.use('/api/movies', movieRoutes);
+app.use('/api/single-player', singlePlayerRoutes);
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
@@ -81,9 +90,8 @@ io.use(async (socket, next) => {
 io.on('connection', (socket) => {
   console.log(`User connected: ${socket.data.username} (${socket.id})`);
 
-  gameHandler(socket);
+  gameHandler(io, socket);
   chatHandler(socket);
-  voiceHandler(socket);
 
   socket.on('disconnect', () => {
     console.log(`User disconnected: ${socket.data.username} (${socket.id})`);

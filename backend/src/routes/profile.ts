@@ -22,8 +22,13 @@ router.put('/', authenticateToken, async (req: AuthRequest, res: Response) => {
     const { username, avatar } = req.body;
     const updateData: Record<string, string> = {};
 
-    if (username) updateData.username = username;
-    if (avatar) updateData.avatar = avatar;
+    if (typeof username === 'string' && username.trim()) {
+      updateData.username = username.trim();
+      updateData.usernameLower = username.trim().toLowerCase();
+    }
+    if (typeof avatar === 'string' && avatar.trim()) {
+      updateData.avatar = avatar.trim();
+    }
 
     const user = await User.findByIdAndUpdate(req.userId, updateData, {
       new: true,
@@ -36,9 +41,10 @@ router.put('/', authenticateToken, async (req: AuthRequest, res: Response) => {
     }
 
     res.json({ user });
-  } catch (error: any) {
-    if (error.code === 11000) {
-      res.status(409).json({ message: 'Username already taken' });
+  } catch (error: unknown) {
+    const err = error as { code?: number };
+    if (err.code === 11000) {
+      res.status(409).json({ message: 'Name already taken' });
       return;
     }
     res.status(500).json({ message: 'Server error' });

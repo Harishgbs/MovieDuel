@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 
 export interface IUser extends Document {
   username: string;
-  email: string;
+  usernameLower: string;
   password: string;
   avatar: string;
   totalWins: number;
@@ -11,6 +11,8 @@ export interface IUser extends Document {
   totalGuesses: number;
   correctGuesses: number;
   fastestWin: number | null;
+  recentMovies: string[];
+  accuracy: number;
   createdAt: Date;
   comparePassword(candidatePassword: string): Promise<boolean>;
 }
@@ -19,19 +21,16 @@ const userSchema = new Schema<IUser>(
   {
     username: {
       type: String,
-      required: [true, 'Username is required'],
-      unique: true,
+      required: [true, 'Name is required'],
       trim: true,
-      minlength: [3, 'Username must be at least 3 characters'],
-      maxlength: [20, 'Username must be at most 20 characters'],
+      minlength: [3, 'Name must be at least 3 characters'],
+      maxlength: [20, 'Name must be at most 20 characters'],
     },
-    email: {
+    usernameLower: {
       type: String,
-      required: [true, 'Email is required'],
       unique: true,
-      trim: true,
       lowercase: true,
-      match: [/^\S+@\S+\.\S+$/, 'Please provide a valid email'],
+      trim: true,
     },
     password: {
       type: String,
@@ -48,11 +47,15 @@ const userSchema = new Schema<IUser>(
     totalGuesses: { type: Number, default: 0 },
     correctGuesses: { type: Number, default: 0 },
     fastestWin: { type: Number, default: null },
+    recentMovies: { type: [String], default: [], select: false },
   },
   { timestamps: true }
 );
 
 userSchema.pre('save', async function (next) {
+  if (this.isModified('username') || !this.usernameLower) {
+    this.usernameLower = this.username.trim().toLowerCase();
+  }
   if (!this.isModified('password')) return next();
   const salt = await bcrypt.genSalt(12);
   this.password = await bcrypt.hash(this.password, salt);
@@ -73,9 +76,11 @@ userSchema.virtual('accuracy').get(function () {
 userSchema.set('toJSON', {
   virtuals: true,
   transform: (_doc, ret) => {
-    delete ret.password;
-    delete ret.__v;
-    return ret;
+    const obj = ret as unknown as Record<string, unknown>;
+    delete obj.password;
+    delete obj.__v;
+    delete obj.usernameLower;
+    return obj;
   },
 });
 

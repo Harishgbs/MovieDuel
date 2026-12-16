@@ -1,15 +1,21 @@
-import { Socket } from 'socket.io';
-import { Room } from '../models/Room';
+import { Server, Socket } from 'socket.io';
+import mongoose from 'mongoose';
+import { Room, IRoom } from '../models/Room';
 import { User } from '../models/User';
 import { generateRoomCode } from '../utils/roomCode';
+import { maskAnswer, normalizeGuess, isGuessMatch, revealOneLetter } from '../utils/gameText';
+import { getRandomMovie } from '../services/movieService';
 
 const ROOM_TTL = 30 * 60 * 1000;
 const GAME_TIMER = 120;
+const BUZZER_TIMER = 60;
 
 interface CreateRoomData {
   hero: string;
   heroine: string;
   movie: string;
+  industry?: string;
+  maxRounds?: number;
 }
 
 interface JoinRoomData {
@@ -28,32 +34,219 @@ interface SendHintData {
   value: string;
 }
 
-function maskAnswer(answer: string): string {
-  if (!answer) return '';
-  return answer[0] + '_'.repeat(answer.length - 1);
+interface SetMovieData {
+  roomCode: string;
+  hero: string;
+  heroine: string;
+  movie: string;
 }
 
-export function gameHandler(socket: Socket): void {
+interface BuzzerSubmitData {
+  roomCode: string;
+  hero: string;
+  heroine: string;
+  movie: string;
+}
+
+function getScoresObject(room: IRoom): Record<string, number> {
+  return Object.fromEntries(room.score);
+}
+
+function buildMaskedAnswers(room: IRoom) {
+  if (!room.answers) return null;
+  const solved = new Set(room.guesses.filter((g) => g.correct).map((g) => g.category));
+  return {
+    hero: solved.has('hero')
+      ? room.answers.hero
+      : room.maskedAnswers?.hero || maskAnswer(room.answers.hero),
+    heroine: solved.has('heroine')
+      ? room.answers.heroine
+      : room.maskedAnswers?.heroine || maskAnswer(room.answers.heroine),
+    movie: solved.has('movie')
+      ? room.answers.movie
+      : room.maskedAnswers?.movie || maskAnswer(room.answers.movie),
+  };
+}
+
+async function getPlayersList(room: IRoom) {
+  const hostUser = await User.findById(room.hostId).select('username avatar');
+  const guestUser = room.guestId ? await User.findById(room.guestId).select('username avatar') : null;
+  const setterId = room.setterId?.toString();
+
+  const players = [];
+  if (hostUser) {
+    players.push({
+      id: room.hostId.toString(),
+      username: hostUser.username,
+      avatar: hostUser.avatar,
+      role: setterId === room.hostId.toString() ? 'host' : 'guesser',
+    });
+  }
+  if (guestUser && room.guestId) {
+    players.push({
+      id: room.guestId.toString(),
+      username: guestUser.username,
+      avatar: guestUser.avatar,
+      role: setterId === room.guestId.toString() ? 'host' : 'guesser',
+    });
+  }
+  return players;
+}
+
+async function finalizeMatch(io: Server, room: IRoom, code: string, extraPayload: Record<string, unknown> = {}) {
+  const hostId = room.hostId.toString();
+  const guestId = room.guestId?.toString() || '';
+  const hostScore = room.score.get(hostId) || 0;
+  const guestScore = guestId ? room.score.get(guestId) || 0 : 0;
+
+  let winnerId: string | null = null;
+  if (hostScore > guestScore) winnerId = hostId;
+  else if (guestScore > hostScore && guestId) winnerId = guestId;
+
+  room.status = 'FINISHED';
+  room.winnerId = winnerId ? new mongoose.Types.ObjectId(winnerId) : null;
+  await room.save();
+
+  await User.findByIdAndUpdate(hostId, {
+    $inc: { totalGames: 1, ...(winnerId === hostId ? { totalWins: 1 } : {}) },
+  });
+  if (guestId) {
+    await User.findByIdAndUpdate(guestId, {
+      $inc: { totalGames: 1, ...(winnerId === guestId ? { totalWins: 1 } : {}) },
+    });
+  }
+
+  io.to(code).emit('game:over', {
+    winner: winnerId,
+    scores: getScoresObject(room),
+    answers: room.answers,
+    guesses: room.guesses,
+    roundHistory: room.roundHistory,
+    ...extraPayload,
+  });
+}
+
+async function completeCurrentRound(io: Server, room: IRoom, code: string, pointsEarnedThisRound: number) {
+  const previousAnswers = room.answers
+    ? { hero: room.answers.hero, heroine: room.answers.heroine, movie: room.answers.movie }
+    : { hero: '', heroine: '', movie: '' };
+
+  room.roundHistory.push({
+    round: room.currentRound,
+    setterId: room.setterId || undefined,
+    guesserId: room.guesserId || undefined,
+    answers: previousAnswers,
+    pointsEarned: pointsEarnedThisRound,
+  });
+
+  if (room.currentRound < room.maxRounds && room.guestId) {
+    const nextRound = room.currentRound + 1;
+    const nextSetter = room.guesserId;
+    const nextGuesser = room.setterId;
+
+    room.currentRound = nextRound;
+    room.setterId = nextSetter;
+    room.guesserId = nextGuesser;
+    room.status = 'CHOOSING';
+    room.guesses = [];
+    room.hints = [];
+    room.answers = undefined;
+    await room.save();
+
+    const players = await getPlayersList(room);
+    io.to(code).emit('round:ended', {
+      completedRound: nextRound - 1,
+      nextRound,
+      maxRounds: room.maxRounds,
+      previousAnswers,
+      scores: getScoresObject(room),
+      setterId: nextSetter?.toString(),
+      guesserId: nextGuesser?.toString(),
+      players,
+      industry: room.industry,
+    });
+    return;
+  }
+
+  // All regular rounds finished -> check for tie
+  const hostId = room.hostId.toString();
+  const guestId = room.guestId?.toString() || '';
+  const hostScore = room.score.get(hostId) || 0;
+  const guestScore = guestId ? room.score.get(guestId) || 0 : 0;
+
+  if (guestId && hostScore === guestScore) {
+    const randomMovie = await getRandomMovie(room.industry, room.usedMovies || []);
+    room.status = 'BUZZER';
+    room.answers = {
+      hero: randomMovie.hero,
+      heroine: randomMovie.heroine,
+      movie: randomMovie.title,
+    };
+    room.maskedAnswers = {
+      hero: maskAnswer(randomMovie.hero),
+      heroine: maskAnswer(randomMovie.heroine),
+      movie: maskAnswer(randomMovie.title),
+    };
+    room.usedMovies = [...(room.usedMovies || []), randomMovie.title];
+    room.guesses = [];
+    room.hints = randomMovie.hints.map((h) => ({ ...h, timestamp: new Date() }));
+    room.buzzer = { activePlayerId: null, attemptedPlayerIds: [] };
+    room.roundTimer = BUZZER_TIMER;
+    room.roundStartedAt = new Date();
+    await room.save();
+
+    io.to(code).emit('buzzer:started', {
+      previousAnswers,
+      scores: getScoresObject(room),
+      maskedAnswers: buildMaskedAnswers(room),
+      hints: room.hints,
+      timer: BUZZER_TIMER,
+      industry: room.industry,
+    });
+    return;
+  }
+
+  await finalizeMatch(io, room, code);
+}
+
+export function gameHandler(io: Server, socket: Socket): void {
   socket.on('room:create', async (data: CreateRoomData) => {
     try {
-      const { hero, heroine, movie } = data;
+      const { hero, heroine, movie, industry, maxRounds } = data;
 
       if (!hero?.trim() || !heroine?.trim() || !movie?.trim()) {
-        socket.emit('room:error', { message: 'All fields are required' });
+        socket.emit('room:error', { message: 'All movie fields are required' });
         return;
       }
+
+      const rounds = Number.isFinite(Number(maxRounds))
+        ? Math.min(Math.max(Math.floor(Number(maxRounds)), 1), 10)
+        : 2;
 
       const code = generateRoomCode();
       const expiresAt = new Date(Date.now() + ROOM_TTL);
 
+      const initialMasked = {
+        hero: maskAnswer(hero.trim()),
+        heroine: maskAnswer(heroine.trim()),
+        movie: maskAnswer(movie.trim()),
+      };
+
       const room = new Room({
         code,
         hostId: socket.data.userId,
+        setterId: socket.data.userId,
+        industry: typeof industry === 'string' && industry ? industry : 'all',
+        maxRounds: rounds,
+        currentRound: 1,
+        roundTimer: GAME_TIMER,
         answers: {
           hero: hero.trim(),
           heroine: heroine.trim(),
           movie: movie.trim(),
         },
+        maskedAnswers: initialMasked,
+        usedMovies: [movie.trim()],
         status: 'WAITING',
         expiresAt,
         score: new Map([[socket.data.userId, 0]]),
@@ -66,6 +259,10 @@ export function gameHandler(socket: Socket): void {
 
       socket.emit('room:created', {
         code,
+        industry: room.industry,
+        currentRound: room.currentRound,
+        maxRounds: room.maxRounds,
+        setterId: socket.data.userId,
         maskedAnswers: {
           hero: maskAnswer(hero.trim()),
           heroine: maskAnswer(heroine.trim()),
@@ -86,60 +283,77 @@ export function gameHandler(socket: Socket): void {
         return;
       }
 
-      const code = roomCode.toUpperCase();
-      const room = await Room.findOne({ code, status: 'WAITING' });
+      const code = roomCode.trim().toUpperCase();
+      const room = await Room.findOne({ code }).select('+answers');
 
       if (!room) {
-        socket.emit('room:error', { message: 'Room not found or already started' });
+        socket.emit('room:error', { message: 'Room not found or expired' });
         return;
       }
 
-      if (room.hostId.toString() === socket.data.userId) {
-        socket.emit('room:error', { message: 'Cannot join your own room' });
+      const userId = socket.data.userId;
+      const isHost = room.hostId.toString() === userId;
+      const isGuest = room.guestId?.toString() === userId;
+
+      // Existing participant re-syncing (e.g. after navigating to /game/:roomCode)
+      if (isHost || isGuest) {
+        socket.join(code);
+        socket.data.roomCode = code;
+        const players = await getPlayersList(room);
+        socket.emit('room:synced', {
+          code: room.code,
+          status: room.status,
+          industry: room.industry,
+          currentRound: room.currentRound,
+          maxRounds: room.maxRounds,
+          timer: room.roundTimer,
+          players,
+          setterId: room.setterId?.toString() || null,
+          guesserId: room.guesserId?.toString() || null,
+          winnerId: room.winnerId?.toString() || null,
+          scores: getScoresObject(room),
+          maskedAnswers: buildMaskedAnswers(room),
+          hints: room.hints,
+          guesses: room.guesses,
+          roundHistory: room.roundHistory,
+          buzzer: {
+            activePlayerId: room.buzzer?.activePlayerId?.toString() || null,
+            attemptedPlayerIds: (room.buzzer?.attemptedPlayerIds || []).map((id) => id.toString()),
+          },
+          answers: room.status === 'FINISHED' ? room.answers : undefined,
+        });
         return;
       }
 
-      room.guestId = socket.data.userId;
+      if (room.status !== 'WAITING' || room.guestId) {
+        socket.emit('room:error', { message: 'Room is already full or finished' });
+        return;
+      }
+
+      room.guestId = new mongoose.Types.ObjectId(userId);
+      room.guesserId = new mongoose.Types.ObjectId(userId);
       room.status = 'PLAYING';
-      room.score.set(socket.data.userId, 0);
+      room.roundStartedAt = new Date();
+      room.score.set(userId, 0);
       await room.save();
 
       socket.join(code);
       socket.data.roomCode = code;
 
-      const hostUser = await User.findById(room.hostId).select('username avatar');
-      const guestUser = await User.findById(socket.data.userId).select('username avatar');
+      const players = await getPlayersList(room);
+      const maskedData = buildMaskedAnswers(room);
 
-      const roomWithAnswers = await Room.findById(room._id).select('+answers');
-      const answers = roomWithAnswers?.answers;
-
-      const maskedData = {
-        hero: maskAnswer(answers?.hero || ''),
-        heroine: maskAnswer(answers?.heroine || ''),
-        movie: maskAnswer(answers?.movie || ''),
-      };
-
-      socket.to(code).emit('room:player-joined', {
-        guestId: socket.data.userId,
-        guest: guestUser,
-      });
-
-      socket.emit('game:started', {
+      io.to(code).emit('game:started', {
+        code: room.code,
+        industry: room.industry,
+        currentRound: room.currentRound,
+        maxRounds: room.maxRounds,
+        setterId: room.setterId?.toString() || null,
+        guesserId: room.guesserId?.toString() || null,
         maskedAnswers: maskedData,
-        timer: GAME_TIMER,
-        players: [
-          { id: room.hostId, ...(hostUser?.toJSON() || {}), role: 'host' },
-          { id: socket.data.userId, ...(guestUser?.toJSON() || {}), role: 'guesser' },
-        ],
-      });
-
-      socket.to(code).emit('game:started', {
-        maskedAnswers: maskedData,
-        timer: GAME_TIMER,
-        players: [
-          { id: room.hostId, ...(hostUser?.toJSON() || {}), role: 'host' },
-          { id: socket.data.userId, ...(guestUser?.toJSON() || {}), role: 'guesser' },
-        ],
+        timer: room.roundTimer,
+        players,
+        scores: getScoresObject(room),
       });
     } catch (error) {
       console.error('Room join error:', error);
@@ -150,150 +364,388 @@ export function gameHandler(socket: Socket): void {
   socket.on('guess:submit', async (data: SubmitGuessData) => {
     try {
       const { roomCode, category, guess } = data;
-      if (!roomCode || !category || !guess) return;
+      if (!roomCode || !category || !guess?.trim()) return;
 
-      const room = await Room.findOne({ code: roomCode }).select('+answers');
-      if (!room || !room.answers) return;
+      const code = roomCode.trim().toUpperCase();
+      const room = await Room.findOne({ code }).select('+answers');
+      if (!room || !room.answers || room.status !== 'PLAYING') return;
 
-      const correctAnswer = room.answers[category].toLowerCase();
-      const isCorrect = guess.toLowerCase().trim() === correctAnswer;
       const userId = socket.data.userId;
+      if (room.guesserId?.toString() !== userId) {
+        socket.emit('room:error', { message: 'Only the guesser can submit guesses this round' });
+        return;
+      }
+
+      const alreadySolved = room.guesses.some(
+        (g) => g.playerId.toString() === userId && g.category === category && g.correct
+      );
+      if (alreadySolved) return;
+
+      const isCorrect = isGuessMatch(guess, room.answers[category], category);
 
       room.guesses.push({
-        playerId: userId,
+        playerId: new mongoose.Types.ObjectId(userId),
         category,
         guess: guess.trim(),
         correct: isCorrect,
         timestamp: new Date(),
       });
 
+      await User.findByIdAndUpdate(userId, {
+        $inc: {
+          totalGuesses: 1,
+          ...(isCorrect ? { correctGuesses: 1 } : {}),
+        },
+      });
+
+      let points = 0;
       if (isCorrect) {
-        let points = category === 'movie' ? 20 : 10;
+        points = category === 'movie' ? 20 : 10;
 
-        const existingCorrect = room.guesses.filter(
-          (g) => g.playerId.toString() === userId && g.correct
-        ).length;
+        const solvedCategories = new Set(
+          room.guesses
+            .filter((g) => g.playerId.toString() === userId && g.correct)
+            .map((g) => g.category)
+        );
 
-        if (existingCorrect === 2) {
+        if (solvedCategories.size === 3) {
           points += 10;
         }
 
         const currentScore = room.score.get(userId) || 0;
         room.score.set(userId, currentScore + points);
-
-        socket.emit('guess:result', {
-          category,
-          correct: true,
-          points,
-          answer: room.answers[category],
-        });
-
-        socket.to(roomCode).emit('guess:result', {
-          category,
-          correct: true,
-          points,
-          guessedBy: userId,
-        });
-
-        const allCorrect = ['hero', 'heroine', 'movie'].every((cat) =>
-          room.guesses.some(
-            (g) => g.playerId.toString() === userId && g.category === cat && g.correct
-          )
-        );
-
-        if (allCorrect) {
-          room.status = 'FINISHED';
-
-          await User.findByIdAndUpdate(room.hostId, {
-            $inc: { totalWins: 1, totalGames: 1 },
-          });
-
-          await User.findByIdAndUpdate(room.guestId, {
-            $inc: { totalGames: 1 },
-          });
-
-          const totalPoints = room.score.get(userId) || 0;
-          const finalScore = totalPoints + 10;
-
-          socket.emit('game:over', {
-            winner: userId,
-            score: finalScore,
-            answers: room.answers,
-            guesses: room.guesses,
-          });
-
-          socket.to(roomCode).emit('game:over', {
-            winner: userId,
-            score: finalScore,
-            answers: room.answers,
-            guesses: room.guesses,
-          });
-        }
-      } else {
-        socket.emit('guess:result', {
-          category,
-          correct: false,
-          wrongCount: room.guesses.filter(
-            (g) => g.playerId.toString() === userId && !g.correct
-          ).length,
-        });
       }
 
       await room.save();
+
+      io.to(code).emit('guess:result', {
+        playerId: userId,
+        category,
+        guess: guess.trim(),
+        correct: isCorrect,
+        points,
+        answer: isCorrect ? room.answers[category] : undefined,
+        maskedAnswers: buildMaskedAnswers(room),
+        scores: getScoresObject(room),
+      });
+
+      const allCorrect = (['hero', 'heroine', 'movie'] as const).every((cat) =>
+        room.guesses.some(
+          (g) => g.playerId.toString() === userId && g.category === cat && g.correct
+        )
+      );
+
+      if (allCorrect) {
+        await completeCurrentRound(io, room, code, 50);
+      }
     } catch (error) {
       console.error('Guess error:', error);
-      socket.emit('guess:error', { message: 'Failed to process guess' });
+      socket.emit('room:error', { message: 'Failed to process guess' });
+    }
+  });
+
+  socket.on('round:set-movie', async (data: SetMovieData) => {
+    try {
+      const { roomCode, hero, heroine, movie } = data;
+      if (!roomCode || !hero?.trim() || !heroine?.trim() || !movie?.trim()) {
+        socket.emit('room:error', { message: 'All movie fields are required' });
+        return;
+      }
+
+      const code = roomCode.trim().toUpperCase();
+      const room = await Room.findOne({ code }).select('+answers');
+      if (!room || room.status !== 'CHOOSING') return;
+
+      if (room.setterId?.toString() !== socket.data.userId) {
+        socket.emit('room:error', { message: 'Only this round’s host can choose the movie' });
+        return;
+      }
+
+      const normalizedNew = normalizeGuess(movie);
+      const alreadyUsed = (room.usedMovies || []).some(
+        (m) => normalizeGuess(m) === normalizedNew
+      );
+      if (alreadyUsed) {
+        socket.emit('room:error', {
+          message: 'That movie was already played in this match. Please pick a different one!',
+        });
+        return;
+      }
+
+      room.answers = {
+        hero: hero.trim(),
+        heroine: heroine.trim(),
+        movie: movie.trim(),
+      };
+      room.maskedAnswers = {
+        hero: maskAnswer(hero.trim()),
+        heroine: maskAnswer(heroine.trim()),
+        movie: maskAnswer(movie.trim()),
+      };
+      room.usedMovies = [...(room.usedMovies || []), movie.trim()];
+      room.guesses = [];
+      room.hints = [];
+      room.status = 'PLAYING';
+      room.roundTimer = GAME_TIMER;
+      room.roundStartedAt = new Date();
+      await room.save();
+
+      const players = await getPlayersList(room);
+      io.to(code).emit('round:started', {
+        currentRound: room.currentRound,
+        maxRounds: room.maxRounds,
+        setterId: room.setterId?.toString() || null,
+        guesserId: room.guesserId?.toString() || null,
+        maskedAnswers: buildMaskedAnswers(room),
+        timer: room.roundTimer,
+        players,
+        scores: getScoresObject(room),
+      });
+    } catch (error) {
+      console.error('Set round movie error:', error);
+      socket.emit('room:error', { message: 'Failed to start next round' });
     }
   });
 
   socket.on('hint:send', async (data: SendHintData) => {
     try {
       const { roomCode, label, value } = data;
-      if (!roomCode || !label || !value) return;
+      if (!roomCode || !label?.trim() || !value?.trim()) return;
 
-      const room = await Room.findOne({ code: roomCode });
-      if (!room) return;
-      if (room.hostId.toString() !== socket.data.userId) return;
+      const code = roomCode.trim().toUpperCase();
+      const room = await Room.findOne({ code });
+      if (!room || room.status !== 'PLAYING') return;
+      if (room.setterId?.toString() !== socket.data.userId) return;
 
-      const hint = { label, value, timestamp: new Date() };
+      const hint = { label: label.trim(), value: value.trim(), timestamp: new Date() };
       room.hints.push(hint);
       await room.save();
 
-      socket.to(roomCode).emit('hint:received', hint);
-      socket.emit('hint:received', hint);
+      io.to(code).emit('hint:received', hint);
     } catch (error) {
       console.error('Hint error:', error);
     }
   });
+
+  socket.on(
+    'hint:reveal-letter',
+    async (data: { roomCode: string; category: 'hero' | 'heroine' | 'movie' }) => {
+      try {
+        const { roomCode, category } = data;
+        if (!roomCode || !['hero', 'heroine', 'movie'].includes(category)) return;
+
+        const code = roomCode.trim().toUpperCase();
+        const room = await Room.findOne({ code }).select('+answers');
+        if (!room || !room.answers || room.status !== 'PLAYING') return;
+        if (room.setterId?.toString() !== socket.data.userId) return;
+
+        const currentMasked = buildMaskedAnswers(room);
+        if (!currentMasked) return;
+
+        const updatedMasked = revealOneLetter(room.answers[category], currentMasked[category]);
+        if (!room.maskedAnswers) {
+          room.maskedAnswers = currentMasked;
+        }
+        room.maskedAnswers[category] = updatedMasked;
+        room.markModified('maskedAnswers');
+
+        const labelMap = { hero: 'Hero', heroine: 'Heroine', movie: 'Movie' };
+        const hint = {
+          label: `Letter Hint (${labelMap[category]})`,
+          value: updatedMasked,
+          timestamp: new Date(),
+        };
+        room.hints.push(hint);
+        await room.save();
+
+        io.to(code).emit('hint:letter-revealed', {
+          maskedAnswers: buildMaskedAnswers(room),
+          hint,
+        });
+      } catch (error) {
+        console.error('Reveal letter hint error:', error);
+      }
+    }
+  );
 
   socket.on('game:timeout', async (data: { roomCode: string }) => {
     try {
       const { roomCode } = data;
       if (!roomCode) return;
 
-      const room = await Room.findOne({ code: roomCode }).select('+answers');
+      const code = roomCode.trim().toUpperCase();
+      const room = await Room.findOne({ code }).select('+answers');
       if (!room) return;
 
-      room.status = 'FINISHED';
-      await room.save();
+      if (room.status === 'PLAYING') {
+        const roundPoints = room.guesses
+          .filter((g) => g.correct)
+          .reduce((acc, g) => acc + (g.category === 'movie' ? 20 : 10), 0);
+        await completeCurrentRound(io, room, code, roundPoints);
+        return;
+      }
 
-      socket.emit('game:over', {
-        winner: null,
-        score: 0,
-        answers: room.answers,
-        guesses: room.guesses,
-        timeout: true,
-      });
+      if (room.status === 'BUZZER') {
+        const hostId = room.hostId.toString();
+        const guestId = room.guestId?.toString() || '';
+        const hostScore = room.score.get(hostId) || 0;
+        const guestScore = guestId ? room.score.get(guestId) || 0 : 0;
 
-      socket.to(roomCode).emit('game:over', {
-        winner: null,
-        score: 0,
-        answers: room.answers,
-        guesses: room.guesses,
-        timeout: true,
-      });
+        if (hostScore === guestScore) {
+          // Still tied with no winner: serve a fresh sudden-death buzzer question
+          const randomMovie = await getRandomMovie(room.industry, room.usedMovies || []);
+          room.answers = {
+            hero: randomMovie.hero,
+            heroine: randomMovie.heroine,
+            movie: randomMovie.title,
+          };
+          room.maskedAnswers = {
+            hero: maskAnswer(randomMovie.hero),
+            heroine: maskAnswer(randomMovie.heroine),
+            movie: maskAnswer(randomMovie.title),
+          };
+          room.usedMovies = [...(room.usedMovies || []), randomMovie.title];
+          room.hints = randomMovie.hints.map((h) => ({ ...h, timestamp: new Date() }));
+          room.buzzer = { activePlayerId: null, attemptedPlayerIds: [] };
+          room.roundStartedAt = new Date();
+          await room.save();
+
+          io.to(code).emit('buzzer:started', {
+            previousAnswers: null,
+            scores: getScoresObject(room),
+            maskedAnswers: buildMaskedAnswers(room),
+            hints: room.hints,
+            timer: BUZZER_TIMER,
+            industry: room.industry,
+          });
+        } else {
+          await finalizeMatch(io, room, code, { timeout: true });
+        }
+      }
     } catch (error) {
       console.error('Timeout error:', error);
+    }
+  });
+
+  socket.on('buzzer:press', async (data: { roomCode: string }) => {
+    try {
+      const code = data.roomCode?.trim().toUpperCase();
+      if (!code) return;
+
+      const room = await Room.findOne({ code });
+      if (!room || room.status !== 'BUZZER') return;
+
+      const userId = socket.data.userId;
+      const alreadyTried = (room.buzzer?.attemptedPlayerIds || []).some(
+        (id) => id.toString() === userId
+      );
+      if (room.buzzer?.activePlayerId || alreadyTried) return;
+
+      room.buzzer.activePlayerId = new mongoose.Types.ObjectId(userId);
+      await room.save();
+
+      io.to(code).emit('buzzer:locked', {
+        activePlayerId: userId,
+        username: socket.data.username,
+      });
+    } catch (error) {
+      console.error('Buzzer press error:', error);
+    }
+  });
+
+  socket.on('buzzer:submit', async (data: BuzzerSubmitData) => {
+    try {
+      const code = data.roomCode?.trim().toUpperCase();
+      if (!code) return;
+
+      const room = await Room.findOne({ code }).select('+answers');
+      if (!room || room.status !== 'BUZZER' || !room.answers) return;
+
+      const userId = socket.data.userId;
+      if (room.buzzer?.activePlayerId?.toString() !== userId) return;
+
+      const heroMatch = isGuessMatch(data.hero || '', room.answers.hero, 'hero');
+      const heroineMatch = isGuessMatch(data.heroine || '', room.answers.heroine, 'heroine');
+      const movieMatch = isGuessMatch(data.movie || '', room.answers.movie, 'movie');
+      const allCorrect = heroMatch && heroineMatch && movieMatch;
+
+      await User.findByIdAndUpdate(userId, {
+        $inc: {
+          totalGuesses: 1,
+          ...(allCorrect ? { correctGuesses: 1 } : {}),
+        },
+      });
+
+      const currentScore = room.score.get(userId) || 0;
+
+      if (allCorrect) {
+        room.score.set(userId, currentScore + 1);
+        await finalizeMatch(io, room, code, {
+          buzzerOutcome: {
+            userId,
+            username: socket.data.username,
+            correct: true,
+            delta: 1,
+          },
+        });
+        return;
+      }
+
+      // Wrong buzzer answer -> lose 1 point
+      room.score.set(userId, currentScore - 1);
+      room.buzzer.activePlayerId = null;
+      room.buzzer.attemptedPlayerIds.push(new mongoose.Types.ObjectId(userId));
+      await room.save();
+
+      io.to(code).emit('buzzer:wrong', {
+        userId,
+        username: socket.data.username,
+        delta: -1,
+        scores: getScoresObject(room),
+        attemptedPlayerIds: room.buzzer.attemptedPlayerIds.map((id) => id.toString()),
+      });
+
+      // If both players attempted and failed this buzzer question, compare scores or load next question
+      if (room.buzzer.attemptedPlayerIds.length >= 2) {
+        const hostId = room.hostId.toString();
+        const guestId = room.guestId?.toString() || '';
+        const hostScore = room.score.get(hostId) || 0;
+        const guestScore = guestId ? room.score.get(guestId) || 0 : 0;
+
+        if (hostScore !== guestScore) {
+          await finalizeMatch(io, room, code);
+        } else {
+          const randomMovie = await getRandomMovie(room.industry, room.usedMovies || []);
+          const prevAnswers = { ...room.answers };
+          room.answers = {
+            hero: randomMovie.hero,
+            heroine: randomMovie.heroine,
+            movie: randomMovie.title,
+          };
+          room.maskedAnswers = {
+            hero: maskAnswer(randomMovie.hero),
+            heroine: maskAnswer(randomMovie.heroine),
+            movie: maskAnswer(randomMovie.title),
+          };
+          room.usedMovies = [...(room.usedMovies || []), randomMovie.title];
+          room.hints = randomMovie.hints.map((h) => ({ ...h, timestamp: new Date() }));
+          room.buzzer = { activePlayerId: null, attemptedPlayerIds: [] };
+          room.roundStartedAt = new Date();
+          await room.save();
+
+          io.to(code).emit('buzzer:started', {
+            previousAnswers: prevAnswers,
+            scores: getScoresObject(room),
+            maskedAnswers: buildMaskedAnswers(room),
+            hints: room.hints,
+            timer: BUZZER_TIMER,
+            industry: room.industry,
+          });
+        }
+      }
+    } catch (error) {
+      console.error('Buzzer submit error:', error);
+      socket.emit('room:error', { message: 'Failed to submit buzzer answer' });
     }
   });
 
@@ -301,14 +753,16 @@ export function gameHandler(socket: Socket): void {
     const roomCode = socket.data.roomCode;
     if (!roomCode) return;
 
-    const room = await Room.findOne({ code: roomCode });
-    if (room) {
+    const room = await Room.findOne({ code: roomCode }).select('+answers');
+    if (room && room.status !== 'FINISHED') {
       room.status = 'FINISHED';
       await room.save();
     }
 
     socket.to(roomCode).emit('room:player-left', {
       userId: socket.data.userId,
+      answers: room?.answers,
+      scores: room ? getScoresObject(room) : {},
     });
 
     socket.leave(roomCode);
