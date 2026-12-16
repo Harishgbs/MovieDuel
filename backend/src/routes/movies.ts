@@ -8,6 +8,7 @@ import {
 const router = Router();
 
 router.get('/industries', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   res.json({ industries: MOVIE_INDUSTRIES });
 });
 
@@ -16,6 +17,7 @@ router.get('/search', async (req: Request, res: Response) => {
     const q = typeof req.query.q === 'string' ? req.query.q : '';
     const industry = typeof req.query.industry === 'string' ? req.query.industry : 'all';
     const suggestions = await searchMovies(q, industry);
+    res.setHeader('Cache-Control', 'public, max-age=60');
     res.json({ suggestions });
   } catch (error) {
     console.error('Movie search error:', error);
@@ -30,6 +32,7 @@ router.get('/:id/details', async (req: Request, res: Response) => {
       res.status(404).json({ message: 'Movie details not found' });
       return;
     }
+    res.setHeader('Cache-Control', 'public, max-age=300');
     res.json({ movie: details });
   } catch (error) {
     console.error('Movie details error:', error);

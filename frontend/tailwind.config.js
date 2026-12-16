@@ -14,6 +14,7 @@ export default {
           'purple-dark': '#5b21b6',
           accent: '#06b6d4',
           gold: '#f59e0b',
+          crimson: '#e11d48',
           success: '#10b981',
           danger: '#ef4444',
         },

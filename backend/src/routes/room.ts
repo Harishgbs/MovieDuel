@@ -5,6 +5,35 @@ import { maskAnswer } from '../utils/gameText';
 
 const router = Router();
 
+router.get('/public', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const rooms = await Room.find({
+      isPublic: true,
+      status: 'WAITING',
+      guestId: null,
+      hostId: { $ne: req.userId },
+      expiresAt: { $gt: new Date() },
+    })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .populate('hostId', 'username avatar')
+      .lean();
+
+    const list = rooms.map((r) => ({
+      code: r.code,
+      industry: r.industry,
+      maxRounds: r.maxRounds,
+      host: r.hostId,
+      createdAt: r.createdAt,
+    }));
+
+    res.json({ rooms: list });
+  } catch (error) {
+    console.error('Public rooms error:', error);
+    res.status(500).json({ message: 'Failed to load public lobby' });
+  }
+});
+
 router.get('/:code', authenticateToken, async (req: AuthRequest, res: Response) => {
   try {
     const room = await Room.findOne({ code: req.params.code.toUpperCase() })
@@ -33,13 +62,13 @@ router.get('/:code', authenticateToken, async (req: AuthRequest, res: Response) 
       ? {
           hero: solvedCategories.has('hero')
             ? room.answers.hero
-            : maskAnswer(room.answers.hero),
+            : room.maskedAnswers?.hero || maskAnswer(room.answers.hero),
           heroine: solvedCategories.has('heroine')
             ? room.answers.heroine
-            : maskAnswer(room.answers.heroine),
+            : room.maskedAnswers?.heroine || maskAnswer(room.answers.heroine),
           movie: solvedCategories.has('movie')
             ? room.answers.movie
-            : maskAnswer(room.answers.movie),
+            : room.maskedAnswers?.movie || maskAnswer(room.answers.movie),
         }
       : null;
 
@@ -48,6 +77,7 @@ router.get('/:code', authenticateToken, async (req: AuthRequest, res: Response) 
         code: room.code,
         status: room.status,
         industry: room.industry,
+        isPublic: room.isPublic,
         currentRound: room.currentRound,
         maxRounds: room.maxRounds,
         roundTimer: room.roundTimer,

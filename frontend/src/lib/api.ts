@@ -8,6 +8,10 @@ import {
   SinglePlayerStartResponse,
   SinglePlayerGuessResponse,
   MaskedAnswers,
+  PublicRoomEntry,
+  MatchHistoryEntry,
+  DailyChallengeResponse,
+  DailyGuessResponse,
 } from '../types';
 
 const BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
@@ -156,12 +160,38 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(data),
       }),
+    history: () => request<{ history: MatchHistoryEntry[] }>('/profile/history'),
   },
   leaderboard: {
     get: () => request<{ leaderboard: LeaderboardEntry[] }>('/leaderboard'),
   },
   rooms: {
     get: (code: string) => request<{ room: unknown }>(`/rooms/${code}`),
+    public: () => request<{ rooms: PublicRoomEntry[] }>('/rooms/public'),
+  },
+  daily: {
+    get: () => request<DailyChallengeResponse>('/daily'),
+    guess: (data: { category: 'hero' | 'heroine' | 'movie'; guess: string }) =>
+      request<DailyGuessResponse>('/daily/guess', {
+        method: 'POST',
+        body: JSON.stringify(data),
+      }),
+    hint: (category?: 'hero' | 'heroine' | 'movie') =>
+      request<{
+        category: 'hero' | 'heroine' | 'movie';
+        maskedAnswers: MaskedAnswers;
+        hintsUsed: number;
+        maxHints: number;
+        score: number;
+      }>('/daily/hint', {
+        method: 'POST',
+        body: JSON.stringify({ category }),
+      }),
+    timeout: () =>
+      request<{ finished: boolean; won: boolean; score: number; answers: MaskedAnswers }>(
+        '/daily/timeout',
+        { method: 'POST' }
+      ),
   },
   movies: {
     industries: () => request<{ industries: IndustryInfo[] }>('/movies/industries'),

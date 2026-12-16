@@ -12,7 +12,7 @@ interface HintPanelProps {
   isHost: boolean;
 }
 
-const QUICK_LABELS = ['Genre', 'Year', 'Song', 'Director', 'Dialogue'];
+const QUICK_LABELS = ['Director', 'Genre', 'Year', 'Plot', 'Song', 'Dialogue'];
 
 export function HintPanel({
   hints,

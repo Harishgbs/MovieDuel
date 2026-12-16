@@ -11,6 +11,8 @@ export interface IUser extends Document {
   totalGuesses: number;
   correctGuesses: number;
   fastestWin: number | null;
+  dailyStreak: number;
+  lastDailyDate: string | null;
   recentMovies: string[];
   accuracy: number;
   createdAt: Date;
@@ -47,10 +49,14 @@ const userSchema = new Schema<IUser>(
     totalGuesses: { type: Number, default: 0 },
     correctGuesses: { type: Number, default: 0 },
     fastestWin: { type: Number, default: null },
+    dailyStreak: { type: Number, default: 0 },
+    lastDailyDate: { type: String, default: null },
     recentMovies: { type: [String], default: [], select: false },
   },
   { timestamps: true }
 );
+
+userSchema.index({ totalWins: -1, correctGuesses: -1 });
 
 userSchema.pre('save', async function (next) {
   if (this.isModified('username') || !this.usernameLower) {

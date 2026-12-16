@@ -1,5 +1,6 @@
 import { Router, Response } from 'express';
 import { User } from '../models/User';
+import { MatchHistory } from '../models/MatchHistory';
 import { authenticateToken, AuthRequest } from '../middleware/auth';
 
 const router = Router();
@@ -48,6 +49,20 @@ router.put('/', authenticateToken, async (req: AuthRequest, res: Response) => {
       return;
     }
     res.status(500).json({ message: 'Server error' });
+  }
+});
+
+router.get('/history', authenticateToken, async (req: AuthRequest, res: Response) => {
+  try {
+    const history = await MatchHistory.find({ 'players.userId': req.userId })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .lean();
+
+    res.json({ history });
+  } catch (error) {
+    console.error('Profile history error:', error);
+    res.status(500).json({ message: 'Failed to load match history' });
   }
 });
 

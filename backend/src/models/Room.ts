@@ -50,10 +50,12 @@ export interface IRoom extends Document {
   guesserId?: mongoose.Types.ObjectId | null;
   winnerId?: mongoose.Types.ObjectId | null;
   industry: string;
+  isPublic: boolean;
   status: RoomStatus;
   answers?: IGameAnswers;
   maskedAnswers?: IGameAnswers;
   usedMovies: string[];
+  rematchRequests: mongoose.Types.ObjectId[];
   guesses: IGuess[];
   hints: IHint[];
   score: Map<string, number>;
@@ -106,6 +108,10 @@ const roomSchema = new Schema<IRoom>(
       type: String,
       default: 'all',
     },
+    isPublic: {
+      type: Boolean,
+      default: false,
+    },
     status: {
       type: String,
       enum: ['WAITING', 'CHOOSING', 'PLAYING', 'BUZZER', 'FINISHED'],
@@ -126,6 +132,7 @@ const roomSchema = new Schema<IRoom>(
       movie: String,
     },
     usedMovies: { type: [String], default: [] },
+    rematchRequests: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     guesses: [
       {
         playerId: { type: Schema.Types.ObjectId, ref: 'User' },
@@ -178,5 +185,6 @@ const roomSchema = new Schema<IRoom>(
 );
 
 roomSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+roomSchema.index({ isPublic: 1, status: 1, createdAt: -1 });
 
 export const Room = mongoose.model<IRoom>('Room', roomSchema);

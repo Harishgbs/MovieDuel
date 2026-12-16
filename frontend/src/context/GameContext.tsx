@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import { useSocket } from './SocketContext';
 import { useAuth } from './AuthContext';
+import { sounds } from '../lib/sound';
 import { GameState, MaskedAnswers, Player, Guess, Hint, RoundHistoryEntry } from '../types';
 
 const INITIAL_TIMER = 120;
@@ -30,12 +31,20 @@ const initialGameState: GameState = {
   },
   winner: null,
   offlinePlayerIds: [],
+  rematchRequestedIds: [],
   error: null,
 };
 
 interface GameContextValue {
   game: GameState;
-  createRoom: (hero: string, heroine: string, movie: string, industry: string, maxRounds: number) => void;
+  createRoom: (
+    hero: string,
+    heroine: string,
+    movie: string,
+    industry: string,
+    maxRounds: number,
+    isPublic?: boolean
+  ) => void;
   joinRoom: (code: string) => void;
   submitGuess: (category: 'hero' | 'heroine' | 'movie', guess: string) => void;
   setRoundMovie: (hero: string, heroine: string, movie: string) => void;
@@ -43,6 +52,7 @@ interface GameContextValue {
   revealLetterHint: (category: 'hero' | 'heroine' | 'movie') => void;
   pressBuzzer: () => void;
   submitBuzzerAnswer: (hero: string, heroine: string, movie: string) => void;
+  requestRematch: () => void;
   leaveRoom: () => void;
   handleTimeout: () => void;
   clearError: () => void;
@@ -153,22 +163,20 @@ export function GameProvider({ children }: { children: ReactNode }) {
             lastMessage: null,
           },
           offlinePlayerIds: [],
+          rematchRequestedIds: [],
           error: null,
         }));
       }
     );
 
-    socket.on(
-      'room:player-status',
-      (data: { userId: string; online: boolean }) => {
-        setGame((prev) => {
-          const nextOffline = data.online
-            ? prev.offlinePlayerIds.filter((id) => id !== data.userId)
-            : Array.from(new Set([...prev.offlinePlayerIds, data.userId]));
-          return { ...prev, offlinePlayerIds: nextOffline };
-        });
-      }
-    );
+    socket.on('room:player-status', (data: { userId: string; online: boolean }) => {
+      setGame((prev) => {
+        const nextOffline = data.online
+          ? prev.offlinePlayerIds.filter((id) => id !== data.userId)
+          : Array.from(new Set([...prev.offlinePlayerIds, data.userId]));
+        return { ...prev, offlinePlayerIds: nextOffline };
+      });
+    });
 
     socket.on(
       'game:started',
@@ -201,6 +209,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
           scores: data.scores || {},
           guesses: [],
           hints: [],
+          rematchRequestedIds: [],
           error: null,
         }));
       }
@@ -218,6 +227,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
         maskedAnswers: MaskedAnswers | null;
         scores: Record<string, number>;
       }) => {
+        if (data.correct) sounds.correct();
+        else sounds.wrong();
+
         setGame((prev) => ({
           ...prev,
           maskedAnswers: data.maskedAnswers || prev.maskedAnswers,
@@ -241,7 +253,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       (data: {
         nextRound: number;
         maxRounds: number;
-        previousAnswers: MaskedAnswers;
+        previousAnswers: MaskedAnswers | null;
         scores: Record<string, number>;
         setterId: string;
         guesserId: string;
@@ -254,6 +266,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
           currentRound: data.nextRound,
           maxRounds: data.maxRounds,
           previousRoundAnswers: data.previousAnswers,
+          revealedAnswers: null,
+          winner: null,
           scores: data.scores,
           setterId: data.setterId,
           guesserId: data.guesserId,
@@ -262,6 +276,8 @@ export function GameProvider({ children }: { children: ReactNode }) {
           maskedAnswers: null,
           guesses: [],
           hints: [],
+          rematchRequestedIds: [],
+          error: null,
         }));
       }
     );
@@ -306,6 +322,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         timer: number;
         industry: string;
       }) => {
+        sounds.buzzer();
         setGame((prev) => ({
           ...prev,
           status: 'buzzer',
@@ -327,6 +344,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
     );
 
     socket.on('buzzer:locked', (data: { activePlayerId: string; username: string }) => {
+      sounds.buzzer();
       setGame((prev) => ({
         ...prev,
         buzzer: {
@@ -347,6 +365,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         scores: Record<string, number>;
         attemptedPlayerIds: string[];
       }) => {
+        sounds.wrong();
         setGame((prev) => ({
           ...prev,
           scores: data.scores,
@@ -369,6 +388,9 @@ export function GameProvider({ children }: { children: ReactNode }) {
         guesses: Guess[];
         roundHistory: RoundHistoryEntry[];
       }) => {
+        if (data.winner && data.winner === user?.id) {
+          sounds.win();
+        }
         setGame((prev) => ({
           ...prev,
           status: 'finished',
@@ -377,9 +399,17 @@ export function GameProvider({ children }: { children: ReactNode }) {
           revealedAnswers: data.answers || null,
           guesses: data.guesses || prev.guesses,
           roundHistory: data.roundHistory || prev.roundHistory,
+          rematchRequestedIds: [],
         }));
       }
     );
+
+    socket.on('room:rematch-status', (data: { requestedIds: string[] }) => {
+      setGame((prev) => ({
+        ...prev,
+        rematchRequestedIds: data.requestedIds || [],
+      }));
+    });
 
     socket.on('hint:received', (data: Hint) => {
       setGame((prev) => ({ ...prev, hints: [...prev.hints, data] }));
@@ -396,15 +426,18 @@ export function GameProvider({ children }: { children: ReactNode }) {
       }
     );
 
-    socket.on('room:player-left', (data?: { answers?: MaskedAnswers; scores?: Record<string, number> }) => {
-      setGame((prev) => ({
-        ...prev,
-        status: 'finished',
-        revealedAnswers: data?.answers || prev.revealedAnswers,
-        scores: data?.scores || prev.scores,
-        error: 'The other player left the room.',
-      }));
-    });
+    socket.on(
+      'room:player-left',
+      (data?: { answers?: MaskedAnswers; scores?: Record<string, number> }) => {
+        setGame((prev) => ({
+          ...prev,
+          status: 'finished',
+          revealedAnswers: data?.answers || prev.revealedAnswers,
+          scores: data?.scores || prev.scores,
+          error: 'The other player left the room.',
+        }));
+      }
+    );
 
     socket.on('room:error', (data: { message: string }) => {
       setGame((prev) => ({ ...prev, error: data.message }));
@@ -423,6 +456,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
       socket.off('buzzer:locked');
       socket.off('buzzer:wrong');
       socket.off('game:over');
+      socket.off('room:rematch-status');
       socket.off('hint:received');
       socket.off('hint:letter-revealed');
       socket.off('room:player-left');
@@ -431,7 +465,14 @@ export function GameProvider({ children }: { children: ReactNode }) {
   }, [socket, user]);
 
   const createRoom = useCallback(
-    (hero: string, heroine: string, movie: string, industry: string, maxRounds: number) => {
+    (
+      hero: string,
+      heroine: string,
+      movie: string,
+      industry: string,
+      maxRounds: number,
+      isPublic: boolean = false
+    ) => {
       if (!isOnline || !socket.connected) {
         setGame((prev) => ({
           ...prev,
@@ -441,7 +482,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         return;
       }
       setGame((prev) => ({ ...prev, error: null }));
-      socket.emit('room:create', { hero, heroine, movie, industry, maxRounds });
+      socket.emit('room:create', { hero, heroine, movie, industry, maxRounds, isPublic });
     },
     [socket, isOnline]
   );
@@ -504,6 +545,12 @@ export function GameProvider({ children }: { children: ReactNode }) {
     [socket, game.roomCode]
   );
 
+  const requestRematch = useCallback(() => {
+    if (game.roomCode) {
+      socket.emit('room:rematch', { roomCode: game.roomCode });
+    }
+  }, [socket, game.roomCode]);
+
   const leaveRoom = useCallback(() => {
     socket.emit('room:leave');
     setGame(initialGameState);
@@ -531,6 +578,7 @@ export function GameProvider({ children }: { children: ReactNode }) {
         revealLetterHint,
         pressBuzzer,
         submitBuzzerAnswer,
+        requestRematch,
         leaveRoom,
         handleTimeout,
         clearError,
@@ -543,6 +591,6 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
 export function useGameContext() {
   const ctx = useContext(GameContext);
-  if (!ctx) throw new Error('useGame must be used within GameProvider');
+  if (!ctx) throw new Error('useGameContext must be used within GameProvider');
   return ctx;
 }

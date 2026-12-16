@@ -2,6 +2,7 @@ import { Server, Socket } from 'socket.io';
 import mongoose from 'mongoose';
 import { Room, IRoom } from '../models/Room';
 import { User } from '../models/User';
+import { MatchHistory } from '../models/MatchHistory';
 import { generateRoomCode } from '../utils/roomCode';
 import { maskAnswer, normalizeGuess, isGuessMatch, revealOneLetter } from '../utils/gameText';
 import { getRandomMovie } from '../services/movieService';
@@ -10,12 +11,33 @@ const ROOM_TTL = 30 * 60 * 1000;
 const GAME_TIMER = 120;
 const BUZZER_TIMER = 60;
 
+const roomTimers = new Map<string, NodeJS.Timeout>();
+const socketActionTimestamps = new Map<string, number>();
+
+function allowAction(socketId: string, action: string, minIntervalMs: number): boolean {
+  const key = `${socketId}:${action}`;
+  const now = Date.now();
+  const prev = socketActionTimestamps.get(key) || 0;
+  if (now - prev < minIntervalMs) return false;
+  socketActionTimestamps.set(key, now);
+  return true;
+}
+
+function clearRoomTimer(code: string) {
+  const existing = roomTimers.get(code);
+  if (existing) {
+    clearTimeout(existing);
+    roomTimers.delete(code);
+  }
+}
+
 interface CreateRoomData {
   hero: string;
   heroine: string;
   movie: string;
   industry?: string;
   maxRounds?: number;
+  isPublic?: boolean;
 }
 
 interface JoinRoomData {
@@ -93,7 +115,24 @@ async function getPlayersList(room: IRoom) {
   return players;
 }
 
-async function finalizeMatch(io: Server, room: IRoom, code: string, extraPayload: Record<string, unknown> = {}) {
+function scheduleServerTimeout(io: Server, code: string, seconds: number) {
+  clearRoomTimer(code);
+  const timer = setTimeout(() => {
+    roomTimers.delete(code);
+    handleRoomTimeout(io, code).catch((err) => {
+      console.error('Server room timeout error:', err);
+    });
+  }, (seconds + 1) * 1000);
+  roomTimers.set(code, timer);
+}
+
+async function finalizeMatch(
+  io: Server,
+  room: IRoom,
+  code: string,
+  extraPayload: Record<string, unknown> = {}
+) {
+  clearRoomTimer(code);
   const hostId = room.hostId.toString();
   const guestId = room.guestId?.toString() || '';
   const hostScore = room.score.get(hostId) || 0;
@@ -105,14 +144,34 @@ async function finalizeMatch(io: Server, room: IRoom, code: string, extraPayload
 
   room.status = 'FINISHED';
   room.winnerId = winnerId ? new mongoose.Types.ObjectId(winnerId) : null;
+  room.rematchRequests = [];
   await room.save();
 
-  await User.findByIdAndUpdate(hostId, {
-    $inc: { totalGames: 1, ...(winnerId === hostId ? { totalWins: 1 } : {}) },
-  });
-  if (guestId) {
-    await User.findByIdAndUpdate(guestId, {
-      $inc: { totalGames: 1, ...(winnerId === guestId ? { totalWins: 1 } : {}) },
+  const [hostUser, guestUser] = await Promise.all([
+    User.findByIdAndUpdate(
+      hostId,
+      { $inc: { totalGames: 1, ...(winnerId === hostId ? { totalWins: 1 } : {}) } },
+      { new: true }
+    ),
+    guestId
+      ? User.findByIdAndUpdate(
+          guestId,
+          { $inc: { totalGames: 1, ...(winnerId === guestId ? { totalWins: 1 } : {}) } },
+          { new: true }
+        )
+      : Promise.resolve(null),
+  ]);
+
+  if (hostUser && guestUser) {
+    await MatchHistory.create({
+      mode: 'duel',
+      industry: room.industry,
+      players: [
+        { userId: hostUser._id, username: hostUser.username, score: hostScore },
+        { userId: guestUser._id, username: guestUser.username, score: guestScore },
+      ],
+      winnerId: room.winnerId || null,
+      summary: `${room.maxRounds}-Round Duel (${hostUser.username} ${hostScore} - ${guestScore} ${guestUser.username})`,
     });
   }
 
@@ -126,7 +185,13 @@ async function finalizeMatch(io: Server, room: IRoom, code: string, extraPayload
   });
 }
 
-async function completeCurrentRound(io: Server, room: IRoom, code: string, pointsEarnedThisRound: number) {
+async function completeCurrentRound(
+  io: Server,
+  room: IRoom,
+  code: string,
+  pointsEarnedThisRound: number
+) {
+  clearRoomTimer(code);
   const previousAnswers = room.answers
     ? { hero: room.answers.hero, heroine: room.answers.heroine, movie: room.answers.movie }
     : { hero: '', heroine: '', movie: '' };
@@ -151,6 +216,7 @@ async function completeCurrentRound(io: Server, room: IRoom, code: string, point
     room.guesses = [];
     room.hints = [];
     room.answers = undefined;
+    room.maskedAnswers = undefined;
     await room.save();
 
     const players = await getPlayersList(room);
@@ -195,6 +261,8 @@ async function completeCurrentRound(io: Server, room: IRoom, code: string, point
     room.roundStartedAt = new Date();
     await room.save();
 
+    scheduleServerTimeout(io, code, BUZZER_TIMER);
+
     io.to(code).emit('buzzer:started', {
       previousAnswers,
       scores: getScoresObject(room),
@@ -209,10 +277,63 @@ async function completeCurrentRound(io: Server, room: IRoom, code: string, point
   await finalizeMatch(io, room, code);
 }
 
+async function handleRoomTimeout(io: Server, code: string) {
+  const room = await Room.findOne({ code }).select('+answers');
+  if (!room) return;
+
+  if (room.status === 'PLAYING') {
+    const roundPoints = room.guesses
+      .filter((g) => g.correct)
+      .reduce((acc, g) => acc + (g.category === 'movie' ? 20 : 10), 0);
+    await completeCurrentRound(io, room, code, roundPoints);
+    return;
+  }
+
+  if (room.status === 'BUZZER') {
+    const hostId = room.hostId.toString();
+    const guestId = room.guestId?.toString() || '';
+    const hostScore = room.score.get(hostId) || 0;
+    const guestScore = guestId ? room.score.get(guestId) || 0 : 0;
+
+    if (hostScore === guestScore) {
+      const randomMovie = await getRandomMovie(room.industry, room.usedMovies || []);
+      room.answers = {
+        hero: randomMovie.hero,
+        heroine: randomMovie.heroine,
+        movie: randomMovie.title,
+      };
+      room.maskedAnswers = {
+        hero: maskAnswer(randomMovie.hero),
+        heroine: maskAnswer(randomMovie.heroine),
+        movie: maskAnswer(randomMovie.title),
+      };
+      room.usedMovies = [...(room.usedMovies || []), randomMovie.title];
+      room.hints = randomMovie.hints.map((h) => ({ ...h, timestamp: new Date() }));
+      room.buzzer = { activePlayerId: null, attemptedPlayerIds: [] };
+      room.roundStartedAt = new Date();
+      await room.save();
+
+      scheduleServerTimeout(io, code, BUZZER_TIMER);
+
+      io.to(code).emit('buzzer:started', {
+        previousAnswers: null,
+        scores: getScoresObject(room),
+        maskedAnswers: buildMaskedAnswers(room),
+        hints: room.hints,
+        timer: BUZZER_TIMER,
+        industry: room.industry,
+      });
+    } else {
+      await finalizeMatch(io, room, code, { timeout: true });
+    }
+  }
+}
+
 export function gameHandler(io: Server, socket: Socket): void {
   socket.on('room:create', async (data: CreateRoomData) => {
     try {
-      const { hero, heroine, movie, industry, maxRounds } = data;
+      if (!allowAction(socket.id, 'room:create', 1500)) return;
+      const { hero, heroine, movie, industry, maxRounds, isPublic } = data;
 
       if (!hero?.trim() || !heroine?.trim() || !movie?.trim()) {
         socket.emit('room:error', { message: 'All movie fields are required' });
@@ -237,6 +358,7 @@ export function gameHandler(io: Server, socket: Socket): void {
         hostId: socket.data.userId,
         setterId: socket.data.userId,
         industry: typeof industry === 'string' && industry ? industry : 'all',
+        isPublic: Boolean(isPublic),
         maxRounds: rounds,
         currentRound: 1,
         roundTimer: GAME_TIMER,
@@ -260,15 +382,16 @@ export function gameHandler(io: Server, socket: Socket): void {
       socket.emit('room:created', {
         code,
         industry: room.industry,
+        isPublic: room.isPublic,
         currentRound: room.currentRound,
         maxRounds: room.maxRounds,
         setterId: socket.data.userId,
-        maskedAnswers: {
-          hero: maskAnswer(hero.trim()),
-          heroine: maskAnswer(heroine.trim()),
-          movie: maskAnswer(movie.trim()),
-        },
+        maskedAnswers: initialMasked,
       });
+
+      if (room.isPublic) {
+        io.emit('lobby:updated');
+      }
     } catch (error) {
       console.error('Room creation error:', error);
       socket.emit('room:error', { message: 'Failed to create room' });
@@ -295,7 +418,6 @@ export function gameHandler(io: Server, socket: Socket): void {
       const isHost = room.hostId.toString() === userId;
       const isGuest = room.guestId?.toString() === userId;
 
-      // Existing participant re-syncing (e.g. after navigating or reconnecting)
       if (isHost || isGuest) {
         socket.join(code);
         socket.data.roomCode = code;
@@ -308,10 +430,7 @@ export function gameHandler(io: Server, socket: Socket): void {
             ? Math.max(1, room.roundTimer - elapsedSec)
             : room.roundTimer;
 
-        socket.to(code).emit('room:player-status', {
-          userId,
-          online: true,
-        });
+        socket.to(code).emit('room:player-status', { userId, online: true });
 
         socket.emit('room:synced', {
           code: room.code,
@@ -354,6 +473,9 @@ export function gameHandler(io: Server, socket: Socket): void {
       socket.join(code);
       socket.data.roomCode = code;
 
+      scheduleServerTimeout(io, code, room.roundTimer);
+      if (room.isPublic) io.emit('lobby:updated');
+
       const players = await getPlayersList(room);
       const maskedData = buildMaskedAnswers(room);
 
@@ -377,6 +499,7 @@ export function gameHandler(io: Server, socket: Socket): void {
 
   socket.on('guess:submit', async (data: SubmitGuessData) => {
     try {
+      if (!allowAction(socket.id, 'guess:submit', 350)) return;
       const { roomCode, category, guess } = data;
       if (!roomCode || !category || !guess?.trim()) return;
 
@@ -504,6 +627,8 @@ export function gameHandler(io: Server, socket: Socket): void {
       room.roundStartedAt = new Date();
       await room.save();
 
+      scheduleServerTimeout(io, code, room.roundTimer);
+
       const players = await getPlayersList(room);
       io.to(code).emit('round:started', {
         currentRound: room.currentRound,
@@ -523,6 +648,7 @@ export function gameHandler(io: Server, socket: Socket): void {
 
   socket.on('hint:send', async (data: SendHintData) => {
     try {
+      if (!allowAction(socket.id, 'hint:send', 500)) return;
       const { roomCode, label, value } = data;
       if (!roomCode || !label?.trim() || !value?.trim()) return;
 
@@ -545,6 +671,7 @@ export function gameHandler(io: Server, socket: Socket): void {
     'hint:reveal-letter',
     async (data: { roomCode: string; category: 'hero' | 'heroine' | 'movie' }) => {
       try {
+        if (!allowAction(socket.id, 'hint:reveal', 600)) return;
         const { roomCode, category } = data;
         if (!roomCode || !['hero', 'heroine', 'movie'].includes(category)) return;
 
@@ -584,58 +711,9 @@ export function gameHandler(io: Server, socket: Socket): void {
 
   socket.on('game:timeout', async (data: { roomCode: string }) => {
     try {
-      const { roomCode } = data;
-      if (!roomCode) return;
-
-      const code = roomCode.trim().toUpperCase();
-      const room = await Room.findOne({ code }).select('+answers');
-      if (!room) return;
-
-      if (room.status === 'PLAYING') {
-        const roundPoints = room.guesses
-          .filter((g) => g.correct)
-          .reduce((acc, g) => acc + (g.category === 'movie' ? 20 : 10), 0);
-        await completeCurrentRound(io, room, code, roundPoints);
-        return;
-      }
-
-      if (room.status === 'BUZZER') {
-        const hostId = room.hostId.toString();
-        const guestId = room.guestId?.toString() || '';
-        const hostScore = room.score.get(hostId) || 0;
-        const guestScore = guestId ? room.score.get(guestId) || 0 : 0;
-
-        if (hostScore === guestScore) {
-          // Still tied with no winner: serve a fresh sudden-death buzzer question
-          const randomMovie = await getRandomMovie(room.industry, room.usedMovies || []);
-          room.answers = {
-            hero: randomMovie.hero,
-            heroine: randomMovie.heroine,
-            movie: randomMovie.title,
-          };
-          room.maskedAnswers = {
-            hero: maskAnswer(randomMovie.hero),
-            heroine: maskAnswer(randomMovie.heroine),
-            movie: maskAnswer(randomMovie.title),
-          };
-          room.usedMovies = [...(room.usedMovies || []), randomMovie.title];
-          room.hints = randomMovie.hints.map((h) => ({ ...h, timestamp: new Date() }));
-          room.buzzer = { activePlayerId: null, attemptedPlayerIds: [] };
-          room.roundStartedAt = new Date();
-          await room.save();
-
-          io.to(code).emit('buzzer:started', {
-            previousAnswers: null,
-            scores: getScoresObject(room),
-            maskedAnswers: buildMaskedAnswers(room),
-            hints: room.hints,
-            timer: BUZZER_TIMER,
-            industry: room.industry,
-          });
-        } else {
-          await finalizeMatch(io, room, code, { timeout: true });
-        }
-      }
+      if (!data.roomCode) return;
+      const code = data.roomCode.trim().toUpperCase();
+      await handleRoomTimeout(io, code);
     } catch (error) {
       console.error('Timeout error:', error);
     }
@@ -643,6 +721,7 @@ export function gameHandler(io: Server, socket: Socket): void {
 
   socket.on('buzzer:press', async (data: { roomCode: string }) => {
     try {
+      if (!allowAction(socket.id, 'buzzer:press', 300)) return;
       const code = data.roomCode?.trim().toUpperCase();
       if (!code) return;
 
@@ -705,7 +784,6 @@ export function gameHandler(io: Server, socket: Socket): void {
         return;
       }
 
-      // Wrong buzzer answer -> lose 1 point
       room.score.set(userId, currentScore - 1);
       room.buzzer.activePlayerId = null;
       room.buzzer.attemptedPlayerIds.push(new mongoose.Types.ObjectId(userId));
@@ -719,7 +797,6 @@ export function gameHandler(io: Server, socket: Socket): void {
         attemptedPlayerIds: room.buzzer.attemptedPlayerIds.map((id) => id.toString()),
       });
 
-      // If both players attempted and failed this buzzer question, compare scores or load next question
       if (room.buzzer.attemptedPlayerIds.length >= 2) {
         const hostId = room.hostId.toString();
         const guestId = room.guestId?.toString() || '';
@@ -747,6 +824,8 @@ export function gameHandler(io: Server, socket: Socket): void {
           room.roundStartedAt = new Date();
           await room.save();
 
+          scheduleServerTimeout(io, code, BUZZER_TIMER);
+
           io.to(code).emit('buzzer:started', {
             previousAnswers: prevAnswers,
             scores: getScoresObject(room),
@@ -763,14 +842,81 @@ export function gameHandler(io: Server, socket: Socket): void {
     }
   });
 
+  socket.on('room:rematch', async (data: { roomCode: string }) => {
+    try {
+      const code = data.roomCode?.trim().toUpperCase();
+      if (!code) return;
+
+      const room = await Room.findOne({ code });
+      if (!room || room.status !== 'FINISHED' || !room.guestId) return;
+
+      const userId = socket.data.userId;
+      if (userId !== room.hostId.toString() && userId !== room.guestId.toString()) return;
+
+      const already = (room.rematchRequests || []).some((id) => id.toString() === userId);
+      if (!already) {
+        room.rematchRequests.push(new mongoose.Types.ObjectId(userId));
+      }
+
+      if (room.rematchRequests.length < 2) {
+        await room.save();
+        io.to(code).emit('room:rematch-status', {
+          requestedIds: room.rematchRequests.map((id) => id.toString()),
+          username: socket.data.username,
+        });
+        return;
+      }
+
+      // Both players accepted rematch -> reset match and let guest set Round 1 first
+      const hostId = room.hostId.toString();
+      const guestId = room.guestId.toString();
+      room.currentRound = 1;
+      room.setterId = room.guestId;
+      room.guesserId = room.hostId;
+      room.winnerId = null;
+      room.status = 'CHOOSING';
+      room.guesses = [];
+      room.hints = [];
+      room.answers = undefined;
+      room.maskedAnswers = undefined;
+      room.roundHistory = [];
+      room.rematchRequests = [];
+      room.buzzer = { activePlayerId: null, attemptedPlayerIds: [] };
+      room.score = new Map([
+        [hostId, 0],
+        [guestId, 0],
+      ]);
+      room.expiresAt = new Date(Date.now() + ROOM_TTL);
+      await room.save();
+
+      const players = await getPlayersList(room);
+      io.to(code).emit('round:ended', {
+        completedRound: 0,
+        nextRound: 1,
+        maxRounds: room.maxRounds,
+        previousAnswers: null,
+        scores: getScoresObject(room),
+        setterId: room.setterId.toString(),
+        guesserId: room.guesserId.toString(),
+        players,
+        industry: room.industry,
+      });
+    } catch (error) {
+      console.error('Rematch error:', error);
+    }
+  });
+
   socket.on('room:leave', async () => {
     const roomCode = socket.data.roomCode;
     if (!roomCode) return;
+
+    clearRoomTimer(roomCode);
 
     const room = await Room.findOne({ code: roomCode }).select('+answers');
     if (room && room.status !== 'FINISHED') {
       room.status = 'FINISHED';
       await room.save();
+      if (room.isPublic) io.emit('lobby:updated');
     }
 
     socket.to(roomCode).emit('room:player-left', {

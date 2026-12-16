@@ -23,6 +23,7 @@ router.get('/', async (_req: Request, res: Response) => {
       fastestWin: player.fastestWin,
     }));
 
+    res.setHeader('Cache-Control', 'public, max-age=20');
     res.json({ leaderboard: ranked });
   } catch {
     res.status(500).json({ message: 'Server error fetching leaderboard' });

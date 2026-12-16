@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { authenticateToken, AuthRequest } from '../middleware/auth';
 import { SinglePlayerGame } from '../models/SinglePlayerGame';
+import { MatchHistory } from '../models/MatchHistory';
 import { User } from '../models/User';
 import { getRandomMovie } from '../services/movieService';
 import { maskAnswer, isGuessMatch, revealOneLetter } from '../utils/gameText';
@@ -220,6 +221,14 @@ router.post('/:sessionId/guess', authenticateToken, async (req: AuthRequest, res
             user.fastestWin = Math.max(1, elapsedSeconds);
           }
           await user.save();
+
+          await MatchHistory.create({
+            mode: 'solo',
+            industry: session.industry,
+            players: [{ userId: user._id, username: user.username, score: session.score + points }],
+            winnerId: user._id,
+            summary: `Solo: ${session.answers.movie} (${Math.max(1, elapsedSeconds)}s)`,
+          });
         }
       }
 
@@ -261,7 +270,20 @@ router.post('/:sessionId/timeout', authenticateToken, async (req: AuthRequest, r
     if (session.status === 'PLAYING') {
       session.status = 'LOST';
       await session.save();
-      await User.findByIdAndUpdate(req.userId, { $inc: { totalGames: 1 } });
+      const user = await User.findByIdAndUpdate(
+        req.userId,
+        { $inc: { totalGames: 1 } },
+        { new: true }
+      );
+      if (user) {
+        await MatchHistory.create({
+          mode: 'solo',
+          industry: session.industry,
+          players: [{ userId: user._id, username: user.username, score: session.score }],
+          winnerId: null,
+          summary: `Solo: ${session.answers.movie} (Time Up)`,
+        });
+      }
     }
 
     res.json({

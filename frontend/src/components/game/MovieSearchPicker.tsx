@@ -1,8 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
-import { IndustryInfo, MovieSuggestion } from '../../types';
+import { IndustryInfo, MovieSuggestion, CastOption } from '../../types';
 import { Input } from '../ui/Input';
-import { Search, Film, Loader2, Sparkles } from 'lucide-react';
+import { Search, Film, Loader2, Sparkles, Users } from 'lucide-react';
 
 interface MovieSearchPickerProps {
   industry: string;
@@ -39,6 +39,7 @@ export function MovieSearchPicker({
   const [searching, setSearching] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [searchWarning, setSearchWarning] = useState('');
+  const [castOptions, setCastOptions] = useState<CastOption[]>([]);
   const skipSearchRef = useRef(false);
   const searchSeqRef = useRef(0);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -105,6 +106,10 @@ export function MovieSearchPicker({
     setShowDropdown(false);
 
     if (item.hero !== undefined && item.heroine !== undefined) {
+      setCastOptions([
+        { name: item.hero, gender: 'male' },
+        { name: item.heroine, gender: 'female' },
+      ]);
       onChange({
         movie: item.title,
         hero: item.hero,
@@ -118,6 +123,7 @@ export function MovieSearchPicker({
     try {
       const res = await api.movies.details(item.id);
       if (res.movie) {
+        setCastOptions(res.movie.cast || []);
         onChange({
           movie: res.movie.title || item.title,
           hero: res.movie.hero || '',
@@ -125,7 +131,7 @@ export function MovieSearchPicker({
         });
       }
     } catch {
-      // User can still fill manually
+      setCastOptions([]);
     } finally {
       setLoadingDetails(false);
     }
@@ -243,6 +249,44 @@ export function MovieSearchPicker({
           required
         />
       </div>
+
+      {castOptions.length > 2 && (
+        <div className="bg-duel-dark/70 border border-duel-border rounded-xl p-3">
+          <p className="text-xs text-gray-400 mb-2 flex items-center gap-1.5">
+            <Users size={13} className="text-duel-purple-light" />
+            Multi-star cast detected — click to swap Hero / Heroine:
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {castOptions.map((c) => (
+              <div key={c.name} className="inline-flex items-center gap-1 bg-duel-card border border-duel-border rounded-lg px-2 py-1 text-xs">
+                <span className="text-gray-200">{c.name}</span>
+                <button
+                  type="button"
+                  onClick={() => onChange({ movie, hero: c.name, heroine })}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                    hero === c.name
+                      ? 'bg-duel-purple text-white'
+                      : 'bg-duel-dark text-gray-400 hover:text-white'
+                  }`}
+                >
+                  H
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChange({ movie, hero, heroine: c.name })}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                    heroine === c.name
+                      ? 'bg-duel-accent text-black'
+                      : 'bg-duel-dark text-gray-400 hover:text-white'
+                  }`}
+                >
+                  Hn
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

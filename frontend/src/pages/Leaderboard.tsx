@@ -1,10 +1,9 @@
 import { useState, useEffect } from 'react';
 import { PageLayout } from '../components/layout/PageLayout';
-import { Card } from '../components/ui/Card';
 import { Avatar } from '../components/ui/Avatar';
 import { api } from '../lib/api';
 import { LeaderboardEntry } from '../types';
-import { Trophy, Medal, TrendingUp, Clock } from 'lucide-react';
+import { Trophy, Medal, TrendingUp } from 'lucide-react';
 import clsx from 'clsx';
 
 export function Leaderboard() {

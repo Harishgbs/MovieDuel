@@ -5,11 +5,12 @@ import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
 import { MovieSearchPicker } from '../components/game/MovieSearchPicker';
 import { useGame } from '../hooks/useGame';
-import { ClipboardCopy, Eye, EyeOff, ArrowLeft, Loader2 } from 'lucide-react';
+import { ClipboardCopy, Eye, EyeOff, ArrowLeft, Loader2, Globe, Lock } from 'lucide-react';
 
 export function CreateRoom() {
   const [industry, setIndustry] = useState('all');
   const [maxRounds, setMaxRounds] = useState(2);
+  const [isPublic, setIsPublic] = useState(false);
   const [hero, setHero] = useState('');
   const [heroine, setHeroine] = useState('');
   const [movie, setMovie] = useState('');
@@ -34,7 +35,7 @@ export function CreateRoom() {
       return;
     }
 
-    createRoom(hero.trim(), heroine.trim(), movie.trim(), industry, maxRounds);
+    createRoom(hero.trim(), heroine.trim(), movie.trim(), industry, maxRounds, isPublic);
   };
 
   const handleCopyCode = async () => {
@@ -60,9 +61,9 @@ export function CreateRoom() {
           </button>
 
           <Card>
-            <h1 className="text-2xl font-bold mb-1">Create Multiplayer Room</h1>
+            <h1 className="text-2xl font-bold mb-1">Create Multiplayer Duel</h1>
             <p className="text-gray-400 mb-6 text-sm">
-              Pick the movie type, number of rounds, and Round 1&apos;s movie. Roles alternate every round, with a buzzer tie-breaker if tied!
+              Pick the movie type, rounds, and Round 1&apos;s movie. Roles swap every round, with a buzzer tie-breaker if tied!
             </p>
 
             <form onSubmit={handleSubmit} className="space-y-5">
@@ -71,6 +72,38 @@ export function CreateRoom() {
                   {displayError}
                 </div>
               )}
+
+              <div>
+                <label className="block text-sm font-medium text-gray-300 mb-2">
+                  Room Visibility
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsPublic(false)}
+                    className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all ${
+                      !isPublic
+                        ? 'bg-duel-purple text-white shadow-md shadow-duel-purple/25'
+                        : 'bg-duel-dark border border-duel-border text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    <Lock size={15} />
+                    Private (Code Only)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsPublic(true)}
+                    className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-semibold flex items-center justify-center gap-2 transition-all ${
+                      isPublic
+                        ? 'bg-duel-accent text-black shadow-md shadow-duel-accent/25'
+                        : 'bg-duel-dark border border-duel-border text-gray-400 hover:text-white'
+                    }`}
+                  >
+                    <Globe size={15} />
+                    Public (Open Lobby)
+                  </button>
+                </div>
+              </div>
 
               <div>
                 <label className="block text-sm font-medium text-gray-300 mb-2">
@@ -126,13 +159,15 @@ export function CreateRoom() {
           </div>
 
           <h1 className="text-2xl font-bold mb-2">Room Created!</h1>
-          <p className="text-gray-400 mb-2">Share this code with your friend:</p>
+          <p className="text-gray-400 mb-2">
+            {isPublic ? 'Listed in Public Lobby & shareable via code:' : 'Share this code with your friend:'}
+          </p>
           <p className="text-xs text-duel-purple-light mb-6">
             {game.maxRounds} Rounds · {game.industry.toUpperCase()}
           </p>
 
           <div className="flex items-center justify-center gap-3 mb-6">
-            <div className="mono text-4xl font-bold tracking-[0.3em] text-duel-purple-light bg-duel-dark px-6 py-4 rounded-xl">
+            <div className="mono text-3xl sm:text-4xl font-bold tracking-[0.3em] text-duel-purple-light bg-duel-dark px-6 py-4 rounded-xl">
               {game.roomCode}
             </div>
             <button
@@ -174,9 +209,7 @@ export function CreateRoom() {
             )}
           </div>
 
-          <p className="text-gray-500 text-sm">
-            Waiting for Player 2 to join...
-          </p>
+          <p className="text-gray-500 text-sm">Waiting for Player 2 to join...</p>
         </Card>
       </div>
     </PageLayout>

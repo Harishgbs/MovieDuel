@@ -2,6 +2,7 @@ import express from 'express';
 import http from 'http';
 import cors from 'cors';
 import helmet from 'helmet';
+import compression from 'compression';
 import rateLimit from 'express-rate-limit';
 import mongoose from 'mongoose';
 import { Server } from 'socket.io';
@@ -13,8 +14,10 @@ import leaderboardRoutes from './routes/leaderboard';
 import roomRoutes from './routes/room';
 import movieRoutes from './routes/movies';
 import singlePlayerRoutes from './routes/singlePlayer';
+import dailyRoutes from './routes/daily';
 import { gameHandler } from './socket/gameHandler';
 import { chatHandler } from './socket/chatHandler';
+import { voiceHandler } from './socket/voiceHandler';
 
 dotenv.config();
 
@@ -38,18 +41,43 @@ const io = new Server(server, {
 });
 
 app.use(helmet());
-app.use(cors({
-  origin: allowedOrigins,
-  credentials: true,
-}));
-app.use(express.json());
+app.use(compression());
+app.use(
+  cors({
+    origin: allowedOrigins,
+    credentials: true,
+  })
+);
+app.use(express.json({ limit: '100kb' }));
 
-const limiter = rateLimit({
+const generalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
-  message: { message: 'Too many requests, please try again later' },
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many requests, please slow down and try again shortly.' },
 });
-app.use('/api/', limiter);
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many login/signup attempts. Please wait a few minutes.' },
+});
+
+const searchLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { message: 'Too many searches, please wait a moment.' },
+});
+
+app.use('/api/', generalLimiter);
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/signup', authLimiter);
+app.use('/api/movies/search', searchLimiter);
 
 app.get('/api/health', (_req, res) => {
   res.json({
@@ -59,7 +87,7 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.use('/api/', (req, res, next) => {
+app.use('/api/', (_req, res, next) => {
   if (mongoose.connection.readyState !== 1) {
     res.status(503).json({
       message: 'Database is reconnecting. Please try again in a few seconds.',
@@ -75,6 +103,7 @@ app.use('/api/leaderboard', leaderboardRoutes);
 app.use('/api/rooms', roomRoutes);
 app.use('/api/movies', movieRoutes);
 app.use('/api/single-player', singlePlayerRoutes);
+app.use('/api/daily', dailyRoutes);
 
 io.use(async (socket, next) => {
   try {
@@ -107,6 +136,7 @@ io.on('connection', (socket) => {
 
   gameHandler(io, socket);
   chatHandler(io, socket);
+  voiceHandler(socket);
 
   socket.on('disconnect', () => {
     console.log(`User disconnected: ${socket.data.username} (${socket.id})`);

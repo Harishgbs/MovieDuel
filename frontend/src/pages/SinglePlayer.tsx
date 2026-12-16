@@ -8,6 +8,7 @@ import { GuessPanel } from '../components/game/GuessPanel';
 import { GuessHistory } from '../components/game/GuessHistory';
 import { useTimer } from '../hooks/useTimer';
 import { useAuth } from '../context/AuthContext';
+import { sounds } from '../lib/sound';
 import { api } from '../lib/api';
 import { IndustryInfo, MaskedAnswers, Hint, Guess } from '../types';
 import { ArrowLeft, Clock, Crown, Lightbulb, RefreshCw, Sparkles, Zap } from 'lucide-react';
@@ -73,6 +74,12 @@ export function SinglePlayer() {
 
   const { time, formattedTime, reset } = useTimer(timeLimit, handleExpire, status === 'playing');
 
+  useEffect(() => {
+    if (status === 'playing' && time > 0 && time <= 10) {
+      sounds.tick();
+    }
+  }, [time, status]);
+
   const handleStart = async () => {
     setError('');
     setLoading(true);
@@ -104,6 +111,9 @@ export function SinglePlayer() {
     setError('');
     try {
       const res = await api.singlePlayer.guess(sessionId, { category, guess });
+      if (res.correct) sounds.correct();
+      else sounds.wrong();
+
       setGuesses((prev) => [
         ...prev,
         {
@@ -119,6 +129,7 @@ export function SinglePlayer() {
       setScore(res.score);
 
       if (res.status === 'WON') {
+        sounds.win();
         setStatus('won');
         if (res.answers) setRevealedAnswers(res.answers);
         refreshProfile();

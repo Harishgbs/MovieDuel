@@ -35,6 +35,11 @@ export interface MovieSuggestion {
   castPreview?: string;
 }
 
+export interface CastOption {
+  name: string;
+  gender: 'male' | 'female' | 'unknown';
+}
+
 export interface MovieDetails {
   id: string;
   title: string;
@@ -42,6 +47,7 @@ export interface MovieDetails {
   heroine: string;
   year: string;
   industry: Exclude<MovieIndustry, 'all'> | 'other';
+  cast?: CastOption[];
   hints: { label: string; value: string }[];
 }
 
@@ -350,27 +356,59 @@ interface TmdbCastMember {
   order: number;
 }
 
+function maskPlotClue(
+  rawText: string,
+  title: string,
+  hero: string,
+  heroine: string
+): string {
+  if (!rawText) return '';
+  let text = rawText.replace(/\s+/g, ' ').trim();
+  const terms = [title, hero, heroine]
+    .flatMap((t) => [t, ...t.split(' ').filter((w) => w.length >= 4)])
+    .filter((t) => t && t.length >= 3);
+
+  for (const term of terms) {
+    const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    text = text.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), '[***]');
+  }
+
+  return text.length > 160 ? text.slice(0, 157) + '...' : text;
+}
+
 interface TmdbMovieDetailResponse {
   id: number;
   title: string;
   release_date?: string;
   original_language?: string;
+  overview?: string;
   genres?: { name: string }[];
   credits?: {
     cast?: TmdbCastMember[];
+    crew?: { name: string; job: string }[];
   };
 }
 
-function extractTmdbHeroAndHeroine(cast: TmdbCastMember[]): { hero: string; heroine: string } {
+function extractTmdbHeroAndHeroine(cast: TmdbCastMember[]): {
+  hero: string;
+  heroine: string;
+  castOptions: CastOption[];
+} {
   const sorted = [...cast].sort((a, b) => a.order - b.order);
   const maleLead = sorted.find((c) => c.gender === 2) || sorted[0];
   const femaleLead =
     sorted.find((c) => c.gender === 1 && c.name !== maleLead?.name) ||
     sorted.find((c) => c.name !== maleLead?.name);
 
+  const castOptions: CastOption[] = sorted.slice(0, 8).map((c) => ({
+    name: c.name,
+    gender: c.gender === 2 ? 'male' : c.gender === 1 ? 'female' : 'unknown',
+  }));
+
   return {
     hero: maleLead?.name || '',
     heroine: femaleLead?.name || '',
+    castOptions,
   };
 }
 
@@ -400,14 +438,19 @@ async function getTmdbDetails(tmdbId: string, apiKey: string): Promise<MovieDeta
   const url = `${TMDB_BASE}/movie/${encodeURIComponent(tmdbId)}?api_key=${encodeURIComponent(apiKey)}&append_to_response=credits`;
   const data = await fetchJson<TmdbMovieDetailResponse>(url);
   const cast = data.credits?.cast || [];
-  const { hero, heroine } = extractTmdbHeroAndHeroine(cast);
+  const { hero, heroine, castOptions } = extractTmdbHeroAndHeroine(cast);
   const ind = (data.original_language && LANGUAGE_TO_INDUSTRY[data.original_language]) || 'other';
   const year = data.release_date ? data.release_date.slice(0, 4) : '';
+  const director = data.credits?.crew?.find((c) => c.job === 'Director')?.name || '';
 
   const hints: { label: string; value: string }[] = [{ label: 'Industry', value: industryLabel(ind) }];
   if (year) hints.push({ label: 'Release Year', value: year });
+  if (director) hints.push({ label: 'Director', value: director });
   if (data.genres && data.genres.length > 0) {
     hints.push({ label: 'Genre', value: data.genres.slice(0, 2).map((g) => g.name).join(', ') });
+  }
+  if (data.overview) {
+    hints.push({ label: 'Plot Clue', value: maskPlotClue(data.overview, data.title, hero, heroine) });
   }
 
   return {
@@ -417,6 +460,7 @@ async function getTmdbDetails(tmdbId: string, apiKey: string): Promise<MovieDeta
     heroine,
     year,
     industry: ind,
+    cast: castOptions,
     hints,
   };
 }
@@ -589,9 +633,15 @@ function parseInfoboxField(wikitext: string, field: string): string {
 
 async function resolveHeroAndHeroineFromNames(
   names: string[]
-): Promise<{ hero: string; heroine: string }> {
-  if (names.length === 0) return { hero: '', heroine: '' };
-  if (names.length === 1) return { hero: names[0], heroine: '' };
+): Promise<{ hero: string; heroine: string; castOptions: CastOption[] }> {
+  if (names.length === 0) return { hero: '', heroine: '', castOptions: [] };
+  if (names.length === 1) {
+    return {
+      hero: names[0],
+      heroine: '',
+      castOptions: [{ name: names[0], gender: 'unknown' }],
+    };
+  }
 
   try {
     const url = `${WIKIPEDIA_API}?action=query&titles=${encodeURIComponent(names.slice(0, 6).join('|'))}&prop=extracts&exintro=1&explaintext=1&exsentences=1&redirects=1&format=json`;
@@ -611,21 +661,27 @@ async function resolveHeroAndHeroineFromNames(
 
     let hero = '';
     let heroine = '';
+    const castOptions: CastOption[] = [];
     for (const name of names) {
       const lower = name.toLowerCase();
       const gender =
         genderByLowerName.get(lower) ||
-        Array.from(genderByLowerName.entries()).find(([k]) => k.includes(lower) || lower.includes(k))?.[1];
+        Array.from(genderByLowerName.entries()).find(([k]) => k.includes(lower) || lower.includes(k))?.[1] ||
+        'unknown';
+      castOptions.push({ name, gender });
       if (!hero && gender === 'male') hero = name;
       else if (!heroine && gender === 'female') heroine = name;
-      if (hero && heroine) break;
     }
 
     if (!hero) hero = names[0];
     if (!heroine) heroine = names.find((n) => n !== hero) || '';
-    return { hero, heroine };
+    return { hero, heroine, castOptions };
   } catch {
-    return { hero: names[0] || '', heroine: names[1] || '' };
+    return {
+      hero: names[0] || '',
+      heroine: names[1] || '',
+      castOptions: names.map((n) => ({ name: n, gender: 'unknown' })),
+    };
   }
 }
 
@@ -640,10 +696,11 @@ async function getWikipediaMovieDetails(pageTitle: string): Promise<MovieDetails
   const starring = parseStarringFromWikitext(wikitext);
   if (starring.length === 0) return null;
 
-  const { hero, heroine } = await resolveHeroAndHeroineFromNames(starring);
+  const { hero, heroine, castOptions } = await resolveHeroAndHeroineFromNames(starring);
   const title = cleanWikiFilmTitle(page.title);
   const year = extractYearFromText(`${page.title} ${extract}`);
   const industry = detectIndustryFromText(`${extract} ${parseInfoboxField(wikitext, 'language')}`);
+  const director = parseInfoboxField(wikitext, 'director').split(',')[0]?.trim() || '';
   const genre = parseInfoboxField(wikitext, 'genre')
     .split(',')
     .map((g) => g.trim())
@@ -655,7 +712,14 @@ async function getWikipediaMovieDetails(pageTitle: string): Promise<MovieDetails
     { label: 'Industry', value: industryLabel(industry) },
   ];
   if (year) hints.push({ label: 'Release Year', value: year });
+  if (director) hints.push({ label: 'Director', value: director });
   if (genre) hints.push({ label: 'Genre', value: genre });
+
+  const sentences = extract.split(/(?<=\.)\s+/);
+  if (sentences.length > 1) {
+    const plotHint = maskPlotClue(sentences.slice(1).join(' '), title, hero, heroine);
+    if (plotHint) hints.push({ label: 'Plot Clue', value: plotHint });
+  }
 
   return {
     id: `wiki:${page.title}`,
@@ -664,6 +728,7 @@ async function getWikipediaMovieDetails(pageTitle: string): Promise<MovieDetails
     heroine,
     year,
     industry,
+    cast: castOptions,
     hints,
   };
 }
@@ -784,7 +849,7 @@ export async function getMovieDetails(id: string): Promise<MovieDetails | null> 
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const { hero, heroine } = await resolveHeroAndHeroineFromNames(names);
+    const { hero, heroine, castOptions } = await resolveHeroAndHeroineFromNames(names);
     const details: MovieDetails = {
       id,
       title,
@@ -792,6 +857,7 @@ export async function getMovieDetails(id: string): Promise<MovieDetails | null> 
       heroine,
       year,
       industry: 'other',
+      cast: castOptions,
       hints: year ? [{ label: 'Release Year', value: year }] : [],
     };
     setCached(detailsCache, id, details, 30 * 60 * 1000);
@@ -936,6 +1002,27 @@ export async function getRandomMovie(
 
   const picked = pool[Math.floor(Math.random() * pool.length)] || CURATED_CATALOG[0];
 
+  return {
+    id: picked.id,
+    title: picked.title,
+    hero: picked.hero,
+    heroine: picked.heroine,
+    year: picked.year,
+    industry: picked.industry,
+    hints: [
+      { label: 'Industry', value: industryLabel(picked.industry) },
+      { label: 'Release Year', value: picked.year },
+      { label: 'Genre', value: picked.genre },
+    ],
+  };
+}
+
+export function getDailySeedMovie(dateKey: string): MovieDetails {
+  let hash = 0;
+  for (let i = 0; i < dateKey.length; i++) {
+    hash = (hash * 31 + dateKey.charCodeAt(i)) >>> 0;
+  }
+  const picked = CURATED_CATALOG[hash % CURATED_CATALOG.length] || CURATED_CATALOG[0];
   return {
     id: picked.id,
     title: picked.title,

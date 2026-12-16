@@ -4,12 +4,14 @@ import { useGame } from '../hooks/useGame';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import { useTimer } from '../hooks/useTimer';
+import { sounds } from '../lib/sound';
 import { MaskedAnswer } from '../components/game/MaskedAnswer';
 import { GuessPanel } from '../components/game/GuessPanel';
 import { GuessHistory } from '../components/game/GuessHistory';
 import { HintPanel } from '../components/game/HintPanel';
 import { MovieSearchPicker } from '../components/game/MovieSearchPicker';
 import { ChatBox } from '../components/chat/ChatBox';
+import { VoiceControls } from '../components/voice/VoiceControls';
 import { Avatar } from '../components/ui/Avatar';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
@@ -30,6 +32,7 @@ export function GameRoom() {
     revealLetterHint,
     pressBuzzer,
     submitBuzzerAnswer,
+    requestRematch,
     leaveRoom,
     handleTimeout,
   } = useGame();
@@ -51,7 +54,6 @@ export function GameRoom() {
   const isFinished = game.status === 'finished';
 
   const onTimeExpire = useCallback(() => {
-    // Only the room host (first player) emits timeout to prevent duplicate calls
     if (game.players[0]?.id === user?.id) {
       handleTimeout();
     }
@@ -59,6 +61,12 @@ export function GameRoom() {
 
   const timerActive = isPlaying || isBuzzer;
   const { time, formattedTime, reset } = useTimer(game.timer, onTimeExpire, timerActive);
+
+  useEffect(() => {
+    if (timerActive && time > 0 && time <= 10) {
+      sounds.tick();
+    }
+  }, [time, timerActive]);
 
   useEffect(() => {
     if (roomCode && (game.status === 'idle' || game.roomCode !== roomCode.toUpperCase())) {
@@ -98,7 +106,7 @@ export function GameRoom() {
     submitBuzzerAnswer(buzzHero.trim(), buzzHeroine.trim(), buzzMovie.trim());
   };
 
-  const handlePlayAgain = () => {
+  const handleNewGame = () => {
     leaveRoom();
     navigate('/create-room');
   };
@@ -124,34 +132,36 @@ export function GameRoom() {
   const buzzerLockedByMe = game.buzzer.activePlayerId === user?.id;
   const buzzerLockedByOther =
     Boolean(game.buzzer.activePlayerId) && game.buzzer.activePlayerId !== user?.id;
+  const iRequestedRematch = user?.id ? game.rematchRequestedIds.includes(user.id) : false;
 
   return (
     <div className="min-h-screen bg-duel-black">
-      <div className="max-w-7xl mx-auto px-4 py-4">
+      <div className="h-1 film-strip opacity-70" />
+      <div className="max-w-7xl mx-auto px-3 sm:px-4 py-4">
         {/* Top Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div className="flex items-center gap-3">
-            <h1 className="text-lg font-bold gradient-text">Movie Duel</h1>
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-3 mb-4">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <h1 className="text-base sm:text-lg font-extrabold gradient-text">Movie Duel</h1>
             {roomCode && (
-              <span className="mono text-sm glass px-3 py-1 rounded-lg text-duel-purple-light">
+              <span className="mono text-xs sm:text-sm glass px-2.5 py-1 rounded-lg text-duel-purple-light">
                 #{roomCode}
               </span>
             )}
-            <span className="text-xs px-2.5 py-1 rounded-lg bg-duel-dark border border-duel-border text-gray-300 uppercase">
+            <span className="text-[11px] sm:text-xs px-2 py-1 rounded-lg bg-duel-dark border border-duel-border text-gray-300 uppercase">
               {game.industry}
             </span>
-            <span className="text-xs px-2.5 py-1 rounded-lg bg-duel-purple/20 text-duel-purple-light font-semibold">
+            <span className="text-[11px] sm:text-xs px-2.5 py-1 rounded-lg bg-duel-purple/20 text-duel-purple-light font-semibold">
               {isBuzzer
                 ? 'TIE-BREAKER BUZZER'
                 : `Round ${game.currentRound} / ${game.maxRounds}`}
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
             {timerActive && (
-              <div className={`flex items-center gap-2 glass rounded-lg px-3 py-1.5 ${getTimerColor()}`}>
+              <div className={`flex items-center gap-1.5 glass rounded-lg px-3 py-1.5 ${getTimerColor()}`}>
                 <Clock size={16} />
-                <span className="mono font-bold text-lg">{formattedTime}</span>
+                <span className="mono font-bold text-base sm:text-lg">{formattedTime}</span>
               </div>
             )}
 
@@ -162,8 +172,8 @@ export function GameRoom() {
         </div>
 
         {/* Players & Live Scoreboard */}
-        <div className="flex flex-wrap items-center gap-4 mb-4 glass rounded-xl p-3">
-          <Users size={16} className="text-gray-400" />
+        <div className="flex flex-wrap items-center gap-3 mb-4 glass rounded-xl p-3">
+          <Users size={16} className="text-gray-400 shrink-0" />
           {game.players.map((player) => (
             <div
               key={player.id}
@@ -228,13 +238,12 @@ export function GameRoom() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           {/* Left Column - Game Board */}
           <div className="lg:col-span-2 space-y-4">
-            {/* Choosing Next Round Movie */}
             {isChoosing && (
               <Card>
                 {game.previousRoundAnswers && (
                   <div className="bg-duel-dark rounded-xl p-3 mb-5 border border-duel-border">
                     <p className="text-xs text-gray-400 mb-2">Previous Round Answers:</p>
-                    <div className="grid grid-cols-3 gap-2 text-sm">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
                       <div>
                         <span className="text-gray-500">Hero: </span>
                         <span className="text-duel-purple-light font-medium">
@@ -299,12 +308,11 @@ export function GameRoom() {
               </Card>
             )}
 
-            {/* Buzzer Tie-Breaker Round */}
             {isBuzzer && (
               <div className="space-y-4">
                 <Card className="border border-duel-gold/40">
                   <div className="flex items-center gap-3 mb-3">
-                    <div className="w-10 h-10 rounded-xl bg-duel-gold/20 flex items-center justify-center">
+                    <div className="w-10 h-10 rounded-xl bg-duel-gold/20 flex items-center justify-center shrink-0">
                       <Zap size={20} className="text-duel-gold" />
                     </div>
                     <div>
@@ -386,7 +394,6 @@ export function GameRoom() {
               </div>
             )}
 
-            {/* Regular Round Playing */}
             {(isPlaying || isWaiting) && (
               <>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -444,10 +451,14 @@ export function GameRoom() {
             )}
           </div>
 
-          {/* Right Column - Live Text Chat */}
+          {/* Right Column - Voice (Optional) & Live Text Chat */}
           <div className="space-y-4">
+            {roomCode && (isPlaying || isChoosing || isBuzzer) && (
+              <VoiceControls roomCode={roomCode} />
+            )}
+
             {roomCode && (
-              <div className="h-[460px]">
+              <div className="h-[380px] sm:h-[430px]">
                 <ChatBox roomCode={roomCode} />
               </div>
             )}
@@ -508,15 +519,32 @@ export function GameRoom() {
                 </div>
               )}
 
-              <div className="flex gap-3">
-                <Button onClick={handlePlayAgain} className="flex-1">
-                  <RefreshCw size={16} className="mr-2" />
-                  Play Again
-                </Button>
-                <Button onClick={handleLeave} variant="secondary" className="flex-1">
-                  <Home size={16} className="mr-2" />
-                  Home
-                </Button>
+              <div className="space-y-2">
+                {game.players.length === 2 && !game.error && (
+                  <Button
+                    onClick={requestRematch}
+                    disabled={iRequestedRematch}
+                    className="w-full"
+                    size="lg"
+                  >
+                    <RefreshCw size={16} className="mr-2" />
+                    {iRequestedRematch
+                      ? 'Waiting for opponent to accept rematch...'
+                      : game.rematchRequestedIds.length > 0
+                      ? 'Opponent wants a Rematch! Click to Accept'
+                      : 'Instant Rematch'}
+                  </Button>
+                )}
+
+                <div className="flex gap-3">
+                  <Button onClick={handleNewGame} variant="secondary" className="flex-1">
+                    New Room
+                  </Button>
+                  <Button onClick={handleLeave} variant="ghost" className="flex-1">
+                    <Home size={16} className="mr-2" />
+                    Home
+                  </Button>
+                </div>
               </div>
             </Card>
           </div>

@@ -7,6 +7,7 @@ export interface User {
   totalGuesses: number;
   correctGuesses: number;
   fastestWin: number | null;
+  dailyStreak?: number;
   accuracy: number;
 }
 
@@ -37,6 +38,11 @@ export interface MovieSuggestion {
   castPreview?: string;
 }
 
+export interface CastOption {
+  name: string;
+  gender: 'male' | 'female' | 'unknown';
+}
+
 export interface MovieDetails {
   id: string;
   title: string;
@@ -44,7 +50,20 @@ export interface MovieDetails {
   heroine: string;
   year: string;
   industry: Exclude<MovieIndustry, 'all'> | 'other';
+  cast?: CastOption[];
   hints: { label: string; value: string }[];
+}
+
+export interface PublicRoomEntry {
+  code: string;
+  industry: string;
+  maxRounds: number;
+  host: {
+    _id: string;
+    username: string;
+    avatar: string;
+  };
+  createdAt: string;
 }
 
 export interface Player {
@@ -109,6 +128,7 @@ export interface GameState {
   buzzer: BuzzerState;
   winner: string | null;
   offlinePlayerIds: string[];
+  rematchRequestedIds: string[];
   error: string | null;
 }
 
@@ -127,6 +147,16 @@ export interface LeaderboardEntry {
   gamesPlayed: number;
   accuracy: number;
   fastestWin: number | null;
+}
+
+export interface MatchHistoryEntry {
+  _id: string;
+  mode: 'solo' | 'duel' | 'daily';
+  industry: string;
+  players: { userId: string; username: string; score: number }[];
+  winnerId?: string | null;
+  summary: string;
+  createdAt: string;
 }
 
 export interface AuthResponse {
@@ -157,4 +187,38 @@ export interface SinglePlayerGuessResponse {
   status: 'PLAYING' | 'WON' | 'LOST';
   answers?: MaskedAnswers;
   elapsedSeconds?: number;
+}
+
+export interface DailyChallengeResponse {
+  dateKey: string;
+  industry: string;
+  timeLimit: number;
+  hints: Hint[];
+  maskedAnswers: MaskedAnswers;
+  solvedCategories: ('hero' | 'heroine' | 'movie')[];
+  score: number;
+  won: boolean;
+  finished: boolean;
+  elapsedSeconds: number;
+  hintsUsed: number;
+  maxHints: number;
+  dailyStreak: number;
+  answers?: MaskedAnswers;
+}
+
+export interface DailyGuessResponse {
+  correct: boolean;
+  alreadySolved?: boolean;
+  timedOut?: boolean;
+  category: 'hero' | 'heroine' | 'movie';
+  points: number;
+  score: number;
+  answer?: string;
+  maskedAnswers: MaskedAnswers;
+  solvedCategories: ('hero' | 'heroine' | 'movie')[];
+  finished: boolean;
+  won: boolean;
+  elapsedSeconds?: number;
+  dailyStreak?: number;
+  answers?: MaskedAnswers;
 }

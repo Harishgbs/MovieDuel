@@ -13,7 +13,7 @@ const categoryLabels: Record<string, string> = {
   movie: 'Movie',
 };
 
-export function GuessHistory({ guesses, currentUserId }: GuessHistoryProps) {
+export function GuessHistory({ guesses }: GuessHistoryProps) {
   if (guesses.length === 0) {
     return (
       <div className="glass rounded-xl p-4">

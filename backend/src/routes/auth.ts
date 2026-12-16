@@ -14,6 +14,7 @@ function serializeUser(user: IUser) {
     totalGuesses: user.totalGuesses,
     correctGuesses: user.correctGuesses,
     fastestWin: user.fastestWin,
+    dailyStreak: user.dailyStreak || 0,
     accuracy: user.accuracy,
   };
 }
