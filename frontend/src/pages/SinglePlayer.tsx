@@ -290,7 +290,7 @@ export function SinglePlayer() {
                         />
                       )}
                     </div>
-                    {actorOptions.length > 0 && (
+                    {actorOptions.length > 0 && !actorQuery.trim() && (
                       <div className="flex flex-wrap gap-1.5">
                         {actorOptions.slice(0, 8).map((actor) => (
                           <button
@@ -303,6 +303,31 @@ export function SinglePlayer() {
                             className="px-2.5 py-1 rounded-lg bg-duel-dark border border-duel-border text-xs text-gray-300 hover:border-duel-purple hover:text-white transition-colors"
                           >
                             {actor.name}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    {actorOptions.length > 0 && actorQuery.trim() && (
+                      <div className="bg-duel-card border border-duel-border rounded-xl max-h-48 overflow-y-auto">
+                        {actorOptions.map((actor) => (
+                          <button
+                            key={actor.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedActor(actor);
+                              setActorQuery('');
+                            }}
+                            className="w-full flex items-center justify-between px-3.5 py-2 text-left hover:bg-duel-purple/20 transition-colors border-b border-duel-border/40 last:border-none"
+                          >
+                            <div>
+                              <p className="text-sm font-medium text-white">{actor.name}</p>
+                              <p className="text-xs text-gray-400">
+                                {actor.subtitle || 'Actor'} · {actor.industry}
+                              </p>
+                            </div>
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-duel-purple/20 text-duel-purple-light uppercase">
+                              {actor.source}
+                            </span>
                           </button>
                         ))}
                       </div>

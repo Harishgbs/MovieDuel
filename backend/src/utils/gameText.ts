@@ -55,55 +55,140 @@ const STOP_WORDS = new Set([
   'conclusion',
 ]);
 
-const ALIAS_GROUPS: string[][] = [
-  ['trisha', 'trisha krishnan'],
-  ['anushka', 'anushka shetty'],
-  ['samantha', 'samantha ruth prabhu', 'samantha akkineni'],
-  ['tamanna', 'tamannaah', 'tamannaah bhatia'],
-  ['kajal', 'kajal aggarwal'],
-  ['rashmika', 'rashmika mandanna'],
-  ['sai pallavi', 'pallavi'],
-  ['nayanthara', 'nayan'],
-  ['keerthy', 'keerthy suresh'],
-  ['ntr', 'jr ntr', 'n t rama rao jr', 'rama rao jr', 'tarak'],
-  ['simbu', 'str', 'silambarasan', 'silambarasan tr'],
-  ['vijay', 'joseph vijay', 'thalapathy vijay'],
-  ['vijay sethupathi', 'sethupathi'],
-  ['vijay deverakonda', 'deverakonda'],
-  ['ajith', 'ajith kumar'],
-  ['rajini', 'rajinikanth'],
-  ['kamal', 'kamal haasan', 'kamal hassan'],
-  ['dhanush'],
-  ['suriya', 'surya'],
-  ['vikram', 'chiyaan vikram'],
-  ['dq', 'dulquer', 'dulquer salmaan'],
-  ['fafa', 'fahadh', 'fahadh faasil'],
-  ['srk', 'shah rukh khan', 'shahrukh khan'],
-  ['salman', 'salman khan'],
-  ['aamir', 'aamir khan'],
-  ['ranbir', 'ranbir kapoor'],
-  ['deepika', 'deepika padukone'],
-  ['kareena', 'kareena kapoor', 'kareena kapoor khan'],
-  ['alia', 'alia bhatt'],
-  ['shraddha', 'shraddha kapoor'],
-  ['rdj', 'robert downey jr', 'robert downey'],
-  ['dicaprio', 'leonardo dicaprio', 'leo dicaprio'],
-  ['baahubali', 'baahubali the beginning', 'bahubali', 'bahubali 1'],
-  ['baahubali 2', 'baahubali 2 the conclusion', 'bahubali 2'],
-  ['pushpa', 'pushpa the rise', 'pushpa 1'],
-  ['kgf', 'kgf 1', 'k g f chapter 1', 'kgf chapter 1'],
-  ['kgf 2', 'k g f chapter 2', 'kgf chapter 2'],
-  ['ddlj', 'dilwale dulhania le jayenge'],
-  ['yjhd', 'yeh jawaani hai deewani'],
-  ['vv', 'vinnaithaandi varuvaayaa'],
-  ['avpl', 'ala vaikunthapurramuloo'],
+// Generic surnames or shared first names that must NOT match on their own
+// when the full name has multiple words (e.g. "Khan", "Kapoor", "Vijay" != "Vijay Sethupathi")
+const AMBIGUOUS_SINGLE_TOKENS = new Set([
+  'khan',
+  'kapoor',
+  'kumar',
+  'shetty',
+  'sharma',
+  'singh',
+  'reddy',
+  'bhatt',
+  'raju',
+  'babu',
+  'prabhu',
+  'verma',
+  'varma',
+  'patel',
+  'nair',
+  'menon',
+  'iyer',
+  'thomas',
+  'george',
+  'suresh',
+  'ramesh',
+  'krishna',
+  'krishnan',
+  'prakash',
+  'anand',
+  'roshan',
+  'bachchan',
+  'chopra',
+  'pandey',
+  'joshi',
+  'desai',
+  'vijay',
+  'arjun',
+  'vikram',
+  'surya',
+  'suriya',
+  'karthik',
+  'karthi',
+  'shiva',
+  'siva',
+  'ravi',
+  'raja',
+  'ram',
+  'sri',
+  'sai',
+  'mohan',
+  'chris',
+  'ryan',
+  'john',
+  'robert',
+  'james',
+  'emma',
+  'jennifer',
+  'anne',
+  'kate',
+  'rachel',
+  'sandra',
+  'julia',
+]);
+
+// Canonical first entry is used for display/deduplication; all entries in a group match each other
+export const ALIAS_GROUPS: string[][] = [
+  ['Trisha Krishnan', 'Trisha'],
+  ['Anushka Shetty', 'Anushka'],
+  ['Anushka Sharma', 'Anushka'],
+  ['Samantha Ruth Prabhu', 'Samantha', 'Samantha Akkineni'],
+  ['Tamannaah Bhatia', 'Tamannaah', 'Tamanna'],
+  ['Kajal Aggarwal', 'Kajal'],
+  ['Rashmika Mandanna', 'Rashmika'],
+  ['Sai Pallavi', 'Pallavi'],
+  ['Nayanthara', 'Nayan', 'Diana Mariam Kurian'],
+  ['Keerthy Suresh', 'Keerthy'],
+  ['N. T. Rama Rao Jr.', 'Jr. NTR', 'Jr NTR', 'NTR', 'NTR Jr', 'Rama Rao Jr', 'Tarak'],
+  ['Silambarasan', 'Silambarasan TR', 'T. R. Silambarasan', 'Simbu', 'STR'],
+  ['Vijay', 'Joseph Vijay', 'C. Joseph Vijay', 'Joseph Vijay Chandrasekhar', 'Thalapathy Vijay', 'Ilayathalapathy Vijay'],
+  ['Vijay Sethupathi', 'Sethupathi', 'Makkal Selvan'],
+  ['Vijay Deverakonda', 'Deverakonda'],
+  ['Ajith Kumar', 'Ajith', 'Thala Ajith'],
+  ['Rajinikanth', 'Rajini', 'Shivaji Rao Gaekwad'],
+  ['Kamal Haasan', 'Kamal Hasan', 'Kamal'],
+  ['Dhanush', 'Venkatesh Prabhu'],
+  ['Suriya', 'Surya', 'Saravanan Sivakumar'],
+  ['Vikram', 'Chiyaan Vikram', 'Kennedy John Victor'],
+  ['Dulquer Salmaan', 'Dulquer', 'DQ'],
+  ['Fahadh Faasil', 'Fahadh', 'FaFa'],
+  ['Mohanlal', 'Lalettan'],
+  ['Mammootty', 'Muhammad Kutty'],
+  ['Prabhas', 'Uppalapati Venkata Suryanarayana Prabhas Raju'],
+  ['Mahesh Babu', 'Ghattamaneni Mahesh Babu'],
+  ['Allu Arjun', 'Bunny'],
+  ['Ram Charan', 'Konidela Ram Charan'],
+  ['Pawan Kalyan', 'Konidela Kalyan Babu'],
+  ['Chiranjeevi', 'Konidela Siva Sankara Vara Prasad'],
+  ['Yash', 'Naveen Kumar Gowda'],
+  ['Sudeep', 'Kichcha Sudeep', 'Sudeepa'],
+  ['Puneeth Rajkumar', 'Appu'],
+  ['Darshan', 'Darshan Thoogudeepa'],
+  ['Shah Rukh Khan', 'Shahrukh Khan', 'SRK'],
+  ['Salman Khan', 'Sallu'],
+  ['Aamir Khan'],
+  ['Akshay Kumar', 'Rajiv Hari Om Bhatia'],
+  ['Ranbir Kapoor'],
+  ['Ranveer Singh', 'Ranveer Singh Bhavnani'],
+  ['Deepika Padukone', 'Deepika'],
+  ['Kareena Kapoor', 'Kareena Kapoor Khan', 'Kareena', 'Bebo'],
+  ['Alia Bhatt', 'Alia'],
+  ['Shraddha Kapoor', 'Shraddha'],
+  ['Robert Downey Jr.', 'Robert Downey', 'RDJ'],
+  ['Leonardo DiCaprio', 'Leo DiCaprio', 'DiCaprio'],
+  ['Baahubali: The Beginning', 'Baahubali', 'Bahubali', 'Bahubali 1'],
+  ['Baahubali 2: The Conclusion', 'Baahubali 2', 'Bahubali 2'],
+  ['Pushpa: The Rise', 'Pushpa', 'Pushpa 1'],
+  ['K.G.F: Chapter 1', 'KGF', 'KGF 1', 'KGF Chapter 1'],
+  ['K.G.F: Chapter 2', 'KGF 2', 'KGF Chapter 2'],
+  ['Dilwale Dulhania Le Jayenge', 'DDLJ'],
+  ['Yeh Jawaani Hai Deewani', 'YJHD'],
+  ['Vinnaithaandi Varuvaayaa', 'VV', 'VTV'],
+  ['Ala Vaikunthapurramuloo', 'AVPL'],
 ];
 
 const ALIAS_MAP = new Map<string, Set<string>>();
+const CANONICAL_BY_ALIAS = new Map<string, string>();
+
 for (const group of ALIAS_GROUPS) {
+  const canonical = group[0];
   const normalizedGroup = group.map(normalizeGuess);
   const groupSet = new Set(normalizedGroup);
   for (const item of normalizedGroup) {
+    if (!CANONICAL_BY_ALIAS.has(item)) {
+      CANONICAL_BY_ALIAS.set(item, canonical);
+    }
     const existing = ALIAS_MAP.get(item);
     if (existing) {
       normalizedGroup.forEach((g) => existing.add(g));
@@ -111,6 +196,21 @@ for (const group of ALIAS_GROUPS) {
       ALIAS_MAP.set(item, new Set(groupSet));
     }
   }
+}
+
+export function getCanonicalName(rawName: string): string {
+  const cleaned = stripBrackets(rawName);
+  const norm = normalizeGuess(cleaned);
+  return CANONICAL_BY_ALIAS.get(norm) || cleaned;
+}
+
+export function areSameActor(nameA: string, nameB: string): boolean {
+  const a = normalizeGuess(nameA);
+  const b = normalizeGuess(nameB);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const aliases = ALIAS_MAP.get(a);
+  return Boolean(aliases && aliases.has(b));
 }
 
 function levenshtein(a: string, b: string): number {
@@ -163,15 +263,16 @@ export function isGuessMatch(
     const guessTokens = guess.split(' ').filter((t) => t.length >= 4 && !STOP_WORDS.has(t));
     const answerTokens = answer.split(' ').filter((t) => t.length >= 4 && !STOP_WORDS.has(t));
 
-    const isAmbiguousFirstName =
-      guess === 'vijay' && answerTokens.length > 1 && answer !== 'vijay';
-
-    if (!isAmbiguousFirstName && guessTokens.length === 1) {
-      if (answerTokens.some((at) => isFuzzyEqual(guessTokens[0], at))) {
+    // Only allow a single-token match against the person's first/primary name
+    // when that token is not an ambiguous surname or shared first name
+    if (guessTokens.length === 1 && answerTokens.length >= 1) {
+      const single = guessTokens[0];
+      if (!AMBIGUOUS_SINGLE_TOKENS.has(single) && isFuzzyEqual(single, answerTokens[0])) {
         return true;
       }
     }
 
+    // Multi-word partial match (e.g. "Robert Downey" -> "Robert Downey Jr.")
     if (guessTokens.length >= 2) {
       const allPresent = guessTokens.every((gt) =>
         answerTokens.some((at) => isFuzzyEqual(gt, at))
@@ -193,14 +294,12 @@ export function matchAnyUnsolvedCategory(
   const normGuess = normalizeGuess(rawGuess);
   if (!normGuess) return null;
 
-  // Prefer exact normalized match first
   for (const cat of unsolved) {
     if (normGuess === normalizeGuess(answers[cat])) {
       return cat;
     }
   }
 
-  // Fallback to smart/alias/fuzzy match
   for (const cat of unsolved) {
     if (isGuessMatch(rawGuess, answers[cat], cat)) {
       return cat;
