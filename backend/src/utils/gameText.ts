@@ -132,7 +132,7 @@ export const ALIAS_GROUPS: string[][] = [
   ['Keerthy Suresh', 'Keerthy'],
   ['N. T. Rama Rao Jr.', 'Jr. NTR', 'Jr NTR', 'NTR', 'NTR Jr', 'Rama Rao Jr', 'Tarak'],
   ['Silambarasan', 'Silambarasan TR', 'T. R. Silambarasan', 'Simbu', 'STR'],
-  ['Vijay', 'Joseph Vijay', 'C. Joseph Vijay', 'Joseph Vijay Chandrasekhar', 'Thalapathy Vijay', 'Ilayathalapathy Vijay'],
+  ['Vijay', 'Joseph Vijay', 'C. Joseph Vijay', 'C. M. Joseph Vijay', 'CM Joseph Vijay', 'Joseph Vijay Chandrasekhar', 'Thalapathy Vijay', 'Ilayathalapathy Vijay'],
   ['Vijay Sethupathi', 'Sethupathi', 'Makkal Selvan'],
   ['Vijay Deverakonda', 'Deverakonda'],
   ['Ajith Kumar', 'Ajith', 'Thala Ajith'],

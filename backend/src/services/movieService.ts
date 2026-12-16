@@ -801,19 +801,26 @@ async function resolveHeroAndHeroineFromNames(
   }
 
   try {
-    const url = `${WIKIPEDIA_API}?action=query&titles=${encodeURIComponent(names.slice(0, 6).join('|'))}&prop=extracts&exintro=1&explaintext=1&exsentences=1&redirects=1&format=json`;
+    const queryTitles = names.slice(0, 6).map((n) => {
+      const canon = getCanonicalName(n);
+      return CANONICAL_WIKI_PAGES[normalizeGuess(canon)] || n;
+    });
+    const url = `${WIKIPEDIA_API}?action=query&titles=${encodeURIComponent(queryTitles.join('|'))}&prop=extracts&exintro=1&explaintext=1&exsentences=1&redirects=1&format=json`;
     const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
 
     const genderByLowerName = new Map<string, 'male' | 'female'>();
     for (const page of Object.values(data.query?.pages || {})) {
       const ext = (page.extract || '').toLowerCase();
       if (!ext) continue;
-      const key = page.title.toLowerCase();
-      if (/\bactress\b/.test(ext) || /\bshe\b/.test(ext)) {
-        genderByLowerName.set(key, 'female');
-      } else if (/\bactor\b/.test(ext) || /\bhe\b/.test(ext)) {
-        genderByLowerName.set(key, 'male');
-      }
+      const detected: 'male' | 'female' | null =
+        /\bactress\b/.test(ext) || /\bshe\b/.test(ext)
+          ? 'female'
+          : /\bactor\b/.test(ext) || /\bhe\b/.test(ext)
+          ? 'male'
+          : null;
+      if (!detected) continue;
+      genderByLowerName.set(page.title.toLowerCase(), detected);
+      genderByLowerName.set(getCanonicalName(page.title).toLowerCase(), detected);
     }
 
     let hero = '';
@@ -906,7 +913,7 @@ async function getWikipediaMovieDetails(pageTitle: string): Promise<MovieDetails
 }
 
 const CANONICAL_WIKI_PAGES: Record<string, string> = {
-  vijay: 'Vijay (actor)',
+  vijay: 'C. Joseph Vijay',
   vikram: 'Vikram (actor)',
   suriya: 'Suriya',
   silambarasan: 'Silambarasan',
@@ -960,7 +967,7 @@ function getCatalogActors(query: string, industry: MovieIndustry): ActorSuggesti
       name,
       industry: info.industry,
       source: 'catalog',
-      subtitle: `${industryLabel(info.industry).split(' ')[0]} · ${info.count} featured film${info.count > 1 ? 's' : ''}`,
+      subtitle: `${industryLabel(info.industry).split(' ')[0]} · Featured + Full Filmography`,
     }));
 }
 
@@ -1072,6 +1079,7 @@ export async function searchActors(
 
 interface WikiParseResponse {
   parse?: {
+    title?: string;
     sections?: { index: string; line: string }[];
     links?: { ns: number; '*': string; exists?: string }[];
     wikitext?: { '*': string };
@@ -1082,10 +1090,13 @@ async function extractFilmsFromWikiPage(
   pageTitle: string,
   section?: string
 ): Promise<MovieSuggestion[]> {
-  const url = `${WIKIPEDIA_API}?action=parse&page=${encodeURIComponent(pageTitle)}${section ? `&section=${encodeURIComponent(section)}` : ''}&prop=wikitext&format=json`;
+  const url = `${WIKIPEDIA_API}?action=parse&page=${encodeURIComponent(pageTitle)}${section ? `&section=${encodeURIComponent(section)}` : ''}&prop=wikitext&redirects=1&format=json`;
   const data = await fetchJson<WikiParseResponse>(url, { 'User-Agent': USER_AGENT });
   const wt = data.parse?.wikitext?.['*'] || '';
-  const matches = [...wt.matchAll(/''\[\[([^\]|]+)(?:\|([^\]]+))?\]\]''/g)];
+  const matches = [
+    ...wt.matchAll(/''\[\[([^\]|]+)(?:\|([^\]]+))?\]\]''/g),
+    ...wt.matchAll(/\[\[([^\]|]+)\|''([^']+)''\]\]/g),
+  ];
   const films: MovieSuggestion[] = [];
   const seen = new Set<string>();
 
@@ -1093,7 +1104,13 @@ async function extractFilmsFromWikiPage(
     const wikiPage = m[1].trim();
     const display = stripBrackets(m[2] || m[1]);
     if (!display || seen.has(display.toLowerCase())) continue;
-    if (/award|filmography|festival|television/i.test(wikiPage)) continue;
+    if (
+      /^(list of |category:|file:|template:|wikipedia:)|award|filmography|discography|festival|television|\bcinema\b/i.test(
+        wikiPage
+      )
+    ) {
+      continue;
+    }
     seen.add(display.toLowerCase());
     films.push({
       id: `wiki:${wikiPage}`,
@@ -1128,11 +1145,15 @@ async function resolveWikiActorPage(actorName: string, industry: MovieIndustry):
 export async function getMoviesByActor(
   actorIdOrName: string,
   query: string = '',
-  rawIndustry?: string
+  rawIndustry?: string,
+  options: { limit?: number; enrichPosters?: boolean } = {}
 ): Promise<MovieSuggestion[]> {
   const industry = normalizeIndustry(rawIndustry);
   const rawActor = actorIdOrName.trim();
   if (!rawActor) return [];
+
+  const limit = options.limit ?? 45;
+  const shouldEnrichPosters = options.enrichPosters !== false;
 
   let actorName = rawActor;
   let wikiPage: string | null = null;
@@ -1151,15 +1172,15 @@ export async function getMoviesByActor(
     actorName = getCanonicalName(rawActor);
   }
 
-  const cacheKey = `${rawActor.toLowerCase()}:${industry}`;
+  const cacheKey = `${actorName.toLowerCase()}:${wikiPage || ''}:${industry}`;
   let allActorMovies = getCached(actorMoviesCache, cacheKey);
 
   if (!allActorMovies) {
     const collected: MovieSuggestion[] = [];
     const seen = new Set<string>();
     const addUnique = (item: MovieSuggestion) => {
-      const k = item.title.toLowerCase();
-      if (seen.has(k)) return;
+      const k = normalizeGuess(item.title);
+      if (!k || seen.has(k)) return;
       seen.add(k);
       collected.push(item);
     };
@@ -1202,29 +1223,32 @@ export async function getMoviesByActor(
       }
     }
 
-    // 3. Wikipedia actor filmography
+    // 3. Wikipedia actor filmography (resolve redirects so "Vijay (actor)" -> "C. Joseph Vijay" works!)
     try {
       const targetWikiPage = wikiPage || (await resolveWikiActorPage(actorName, industry));
       if (targetWikiPage) {
         const secRes = await fetchJson<WikiParseResponse>(
-          `${WIKIPEDIA_API}?action=parse&page=${encodeURIComponent(targetWikiPage)}&prop=sections&format=json`,
+          `${WIKIPEDIA_API}?action=parse&page=${encodeURIComponent(targetWikiPage)}&prop=sections&redirects=1&format=json`,
           { 'User-Agent': USER_AGENT }
         );
-        const filmSection = (secRes.parse?.sections || []).find((s) =>
-          /filmography/i.test(s.line)
-        );
+        const resolvedWikiPage = secRes.parse?.title || targetWikiPage;
+        const sections = secRes.parse?.sections || [];
+        const filmSection =
+          sections.find((s) => /^filmography$/i.test(s.line.trim())) ||
+          sections.find((s) => /filmography/i.test(s.line)) ||
+          sections.find((s) => /^films?$/i.test(s.line.trim()));
         if (filmSection) {
           const linkRes = await fetchJson<WikiParseResponse>(
-            `${WIKIPEDIA_API}?action=parse&page=${encodeURIComponent(targetWikiPage)}&section=${encodeURIComponent(filmSection.index)}&prop=links&format=json`,
+            `${WIKIPEDIA_API}?action=parse&page=${encodeURIComponent(resolvedWikiPage)}&section=${encodeURIComponent(filmSection.index)}&prop=links&redirects=1&format=json`,
             { 'User-Agent': USER_AGENT }
           );
           const dedicatedPage = (linkRes.parse?.links || []).find((l) =>
-            /filmography/i.test(l['*'])
+            /filmography|list of .*films/i.test(l['*'])
           )?.['*'];
 
           const wikiFilms = dedicatedPage
             ? await extractFilmsFromWikiPage(dedicatedPage)
-            : await extractFilmsFromWikiPage(targetWikiPage, filmSection.index);
+            : await extractFilmsFromWikiPage(resolvedWikiPage, filmSection.index);
 
           for (const wf of wikiFilms) {
             addUnique({
@@ -1247,8 +1271,10 @@ export async function getMoviesByActor(
   const q = query.trim().toLowerCase();
   const filtered = (
     q ? allActorMovies.filter((m) => m.title.toLowerCase().includes(q)) : allActorMovies
-  ).slice(0, 20);
-  await enrichSearchPosters(filtered);
+  ).slice(0, limit);
+  if (shouldEnrichPosters && filtered.length > 0) {
+    await enrichSearchPosters(filtered.slice(0, 20));
+  }
   return filtered;
 }
 
@@ -1486,12 +1512,16 @@ export async function getRandomMovie(
 
   if (actor && actor.trim()) {
     try {
-      const actorMovies = await getMoviesByActor(actor.trim(), '', industry);
+      const actorMovies = await getMoviesByActor(actor.trim(), '', industry, {
+        limit: 150,
+        enrichPosters: false,
+      });
+      const excludedNorm = new Set(excludeTitles.map((t) => normalizeGuess(t)));
       const unseenActorMovies = actorMovies.filter(
-        (m) => !excludedSet.has(m.title.trim().toLowerCase())
+        (m) => !excludedNorm.has(normalizeGuess(m.title))
       );
       const pool = unseenActorMovies.length > 0 ? unseenActorMovies : actorMovies;
-      const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, 6);
+      const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, 8);
 
       for (const candidate of shuffled) {
         const det = await getMovieDetails(candidate.id);
