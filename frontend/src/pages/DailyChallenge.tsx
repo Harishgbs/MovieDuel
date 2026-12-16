@@ -6,6 +6,7 @@ import { Button } from '../components/ui/Button';
 import { MaskedAnswer } from '../components/game/MaskedAnswer';
 import { GuessPanel } from '../components/game/GuessPanel';
 import { GuessHistory } from '../components/game/GuessHistory';
+import { PosterImage } from '../components/game/PosterImage';
 import { useTimer } from '../hooks/useTimer';
 import { useAuth } from '../context/AuthContext';
 import { sounds } from '../lib/sound';
@@ -313,17 +314,27 @@ export function DailyChallenge() {
               </div>
 
               {revealedAnswers && (
-                <div className="space-y-2 text-left">
-                  {[
-                    { label: 'Hero', value: revealedAnswers.hero },
-                    { label: 'Heroine', value: revealedAnswers.heroine },
-                    { label: 'Movie', value: revealedAnswers.movie },
-                  ].map((item) => (
-                    <div key={item.label} className="flex justify-between bg-duel-dark rounded-lg px-3 py-2 text-sm">
-                      <span className="text-gray-400">{item.label}:</span>
-                      <span className="text-duel-purple-light font-medium">{item.value}</span>
-                    </div>
-                  ))}
+                <div className="flex flex-col sm:flex-row gap-3 items-center text-left">
+                  {revealedAnswers.posterUrl && (
+                    <PosterImage
+                      src={revealedAnswers.posterUrl}
+                      alt={revealedAnswers.movie}
+                      className="w-20 h-28 rounded-xl shadow-md border border-duel-border"
+                      iconSize={20}
+                    />
+                  )}
+                  <div className="flex-1 w-full space-y-2">
+                    {[
+                      { label: 'Hero', value: revealedAnswers.hero },
+                      { label: 'Heroine', value: revealedAnswers.heroine },
+                      { label: 'Movie', value: revealedAnswers.movie },
+                    ].map((item) => (
+                      <div key={item.label} className="flex justify-between bg-duel-dark rounded-lg px-3 py-2 text-sm">
+                        <span className="text-gray-400">{item.label}:</span>
+                        <span className="text-duel-purple-light font-medium">{item.value}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

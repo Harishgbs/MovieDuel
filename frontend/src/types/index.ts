@@ -58,6 +58,7 @@ export interface MovieDetails {
   heroine: string;
   year: string;
   industry: Exclude<MovieIndustry, 'all'> | 'other';
+  posterUrl?: string;
   cast?: CastOption[];
   hints: { label: string; value: string }[];
 }
@@ -85,6 +86,7 @@ export interface MaskedAnswers {
   hero: string;
   heroine: string;
   movie: string;
+  posterUrl?: string;
 }
 
 export interface Guess {

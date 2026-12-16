@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react';
 import { api } from '../../lib/api';
 import { IndustryInfo, MovieSuggestion, CastOption, ActorSuggestion } from '../../types';
 import { Input } from '../ui/Input';
-import { Search, Film, Loader2, Sparkles, Users, UserCheck, X } from 'lucide-react';
+import { PosterImage } from './PosterImage';
+import { Search, Loader2, Sparkles, Users, UserCheck, X } from 'lucide-react';
 
 interface MovieSearchPickerProps {
   industry: string;
@@ -49,6 +50,7 @@ export function MovieSearchPicker({
   const [showDropdown, setShowDropdown] = useState(false);
   const [searching, setSearching] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
+  const [selectedPosterUrl, setSelectedPosterUrl] = useState<string | undefined>(undefined);
   const [searchWarning, setSearchWarning] = useState('');
   const [castOptions, setCastOptions] = useState<CastOption[]>([]);
   const skipSearchRef = useRef(false);
@@ -152,6 +154,7 @@ export function MovieSearchPicker({
   const handleSelectSuggestion = async (item: MovieSuggestion) => {
     skipSearchRef.current = true;
     setShowDropdown(false);
+    setSelectedPosterUrl(item.posterUrl);
 
     if (item.hero !== undefined && item.heroine !== undefined) {
       setCastOptions([
@@ -171,6 +174,7 @@ export function MovieSearchPicker({
     try {
       const res = await api.movies.details(item.id);
       if (res.movie) {
+        if (res.movie.posterUrl) setSelectedPosterUrl(res.movie.posterUrl);
         setCastOptions(res.movie.cast || []);
         onChange({
           movie: res.movie.title || item.title,
@@ -341,17 +345,7 @@ export function MovieSearchPicker({
                 onClick={() => handleSelectSuggestion(item)}
                 className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-duel-purple/20 transition-colors border-b border-duel-border/40 last:border-none"
               >
-                {item.posterUrl ? (
-                  <img
-                    src={item.posterUrl}
-                    alt={item.title}
-                    className="w-8 h-11 object-cover rounded"
-                  />
-                ) : (
-                  <div className="w-8 h-11 rounded bg-duel-dark flex items-center justify-center shrink-0">
-                    <Film size={14} className="text-duel-purple-light" />
-                  </div>
-                )}
+                <PosterImage src={item.posterUrl} alt={item.title} className="w-8 h-11 rounded" />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-white truncate">{item.title}</p>
                   <p className="text-xs text-gray-400 truncate">
@@ -375,6 +369,16 @@ export function MovieSearchPicker({
           <Sparkles size={14} />
           Fetching Hero &amp; Heroine online...
         </p>
+      )}
+
+      {selectedPosterUrl && movie.trim() && (
+        <div className="flex items-center gap-3 bg-duel-dark/60 border border-duel-border/80 rounded-xl px-3 py-2">
+          <PosterImage src={selectedPosterUrl} alt={movie} className="w-10 h-14 rounded-lg" iconSize={16} />
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-white truncate">{movie}</p>
+            <p className="text-xs text-gray-400">Poster verified for this round</p>
+          </div>
+        </div>
       )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

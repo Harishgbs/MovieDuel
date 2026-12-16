@@ -10,6 +10,7 @@ import { GuessPanel } from '../components/game/GuessPanel';
 import { GuessHistory } from '../components/game/GuessHistory';
 import { HintPanel } from '../components/game/HintPanel';
 import { MovieSearchPicker } from '../components/game/MovieSearchPicker';
+import { PosterImage } from '../components/game/PosterImage';
 import { ChatBox } from '../components/chat/ChatBox';
 import { VoiceControls } from '../components/voice/VoiceControls';
 import { Avatar } from '../components/ui/Avatar';
@@ -243,26 +244,36 @@ export function GameRoom() {
             {isChoosing && (
               <Card>
                 {game.previousRoundAnswers && (
-                  <div className="bg-duel-dark rounded-xl p-3 mb-5 border border-duel-border">
-                    <p className="text-xs text-gray-400 mb-2">Previous Round Answers:</p>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
-                      <div>
-                        <span className="text-gray-500">Hero: </span>
-                        <span className="text-duel-purple-light font-medium">
-                          {game.previousRoundAnswers.hero}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-gray-500">Heroine: </span>
-                        <span className="text-duel-purple-light font-medium">
-                          {game.previousRoundAnswers.heroine}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-gray-500">Movie: </span>
-                        <span className="text-duel-purple-light font-medium">
-                          {game.previousRoundAnswers.movie}
-                        </span>
+                  <div className="bg-duel-dark rounded-xl p-3 mb-5 border border-duel-border flex items-center gap-3">
+                    {game.previousRoundAnswers.posterUrl && (
+                      <PosterImage
+                        src={game.previousRoundAnswers.posterUrl}
+                        alt={game.previousRoundAnswers.movie}
+                        className="w-12 h-16 rounded-lg border border-duel-border"
+                        iconSize={16}
+                      />
+                    )}
+                    <div className="flex-1 min-w-0">
+                      <p className="text-xs text-gray-400 mb-2">Previous Round Answers:</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-sm">
+                        <div>
+                          <span className="text-gray-500">Hero: </span>
+                          <span className="text-duel-purple-light font-medium">
+                            {game.previousRoundAnswers.hero}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-gray-500">Heroine: </span>
+                          <span className="text-duel-purple-light font-medium">
+                            {game.previousRoundAnswers.heroine}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-gray-500">Movie: </span>
+                          <span className="text-duel-purple-light font-medium">
+                            {game.previousRoundAnswers.movie}
+                          </span>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -493,18 +504,28 @@ export function GameRoom() {
               </div>
 
               {game.revealedAnswers && (
-                <div className="space-y-2 mb-6 text-left">
-                  <p className="text-xs text-gray-400 uppercase tracking-wider">Final Question</p>
-                  {[
-                    { label: 'Hero', value: game.revealedAnswers.hero },
-                    { label: 'Heroine', value: game.revealedAnswers.heroine },
-                    { label: 'Movie', value: game.revealedAnswers.movie },
-                  ].map((item) => (
-                    <div key={item.label} className="flex justify-between glass rounded-lg px-3 py-2">
-                      <span className="text-gray-400">{item.label}:</span>
-                      <span className="text-duel-purple-light font-medium mono">{item.value}</span>
-                    </div>
-                  ))}
+                <div className="flex flex-col sm:flex-row gap-4 items-center mb-6 text-left">
+                  {game.revealedAnswers.posterUrl && (
+                    <PosterImage
+                      src={game.revealedAnswers.posterUrl}
+                      alt={game.revealedAnswers.movie}
+                      className="w-24 h-36 rounded-xl shadow-lg border border-duel-border"
+                      iconSize={24}
+                    />
+                  )}
+                  <div className="flex-1 w-full space-y-2">
+                    <p className="text-xs text-gray-400 uppercase tracking-wider">Final Question</p>
+                    {[
+                      { label: 'Hero', value: game.revealedAnswers.hero },
+                      { label: 'Heroine', value: game.revealedAnswers.heroine },
+                      { label: 'Movie', value: game.revealedAnswers.movie },
+                    ].map((item) => (
+                      <div key={item.label} className="flex justify-between glass rounded-lg px-3 py-2">
+                        <span className="text-gray-400">{item.label}:</span>
+                        <span className="text-duel-purple-light font-medium mono">{item.value}</span>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
 

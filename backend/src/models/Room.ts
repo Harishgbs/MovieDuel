@@ -20,6 +20,7 @@ export interface IGameAnswers {
   hero: string;
   heroine: string;
   movie: string;
+  posterUrl?: string;
 }
 
 export interface IRoundHistoryEntry {
@@ -122,6 +123,7 @@ const roomSchema = new Schema<IRoom>(
         hero: { type: String, required: true },
         heroine: { type: String, required: true },
         movie: { type: String, required: true },
+        posterUrl: { type: String },
       },
       select: false,
       required: false,
@@ -163,6 +165,7 @@ const roomSchema = new Schema<IRoom>(
           hero: String,
           heroine: String,
           movie: String,
+          posterUrl: String,
         },
         pointsEarned: Number,
       },

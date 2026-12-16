@@ -63,6 +63,7 @@ export interface MovieDetails {
   heroine: string;
   year: string;
   industry: Exclude<MovieIndustry, 'all'> | 'other';
+  posterUrl?: string;
   cast?: CastOption[];
   hints: { label: string; value: string }[];
 }
@@ -311,6 +312,7 @@ const actorSearchCache = new Map<string, CacheEntry<ActorSuggestion[]>>();
 const actorMoviesCache = new Map<string, CacheEntry<MovieSuggestion[]>>();
 const detailsCache = new Map<string, CacheEntry<MovieDetails>>();
 const categoryPoolCache = new Map<string, CacheEntry<string[]>>();
+const posterCache = new Map<string, CacheEntry<string>>();
 
 function getCached<T>(cache: Map<string, CacheEntry<T>>, key: string): T | null {
   const entry = cache.get(key);
@@ -399,6 +401,7 @@ interface TmdbMovieDetailResponse {
   title: string;
   release_date?: string;
   original_language?: string;
+  poster_path?: string | null;
   overview?: string;
   genres?: { name: string }[];
   credits?: {
@@ -479,6 +482,7 @@ async function getTmdbDetails(tmdbId: string, apiKey: string): Promise<MovieDeta
     heroine,
     year,
     industry: ind,
+    posterUrl: data.poster_path ? `https://image.tmdb.org/t/p/w342${data.poster_path}` : undefined,
     cast: castOptions,
     hints,
   };
@@ -494,6 +498,8 @@ interface WikipediaSearchPage {
 
 interface WikipediaQueryResponse {
   query?: {
+    normalized?: { from: string; to: string }[];
+    redirects?: { from: string; to: string }[];
     pages?: Record<
       string,
       WikipediaSearchPage & {
@@ -502,6 +508,131 @@ interface WikipediaQueryResponse {
     >;
     categorymembers?: { title: string }[];
   };
+}
+
+function compactImdbPoster(url?: string): string | undefined {
+  if (!url) return undefined;
+  return url.replace(/\._V1_.*\.jpg$/i, '._V1_UX240_.jpg');
+}
+
+async function fetchBatchWikiPosters(pageTitles: string[]): Promise<Map<string, string>> {
+  const result = new Map<string, string>();
+  const pending: string[] = [];
+
+  for (const rawTitle of pageTitles) {
+    const title = rawTitle.trim();
+    if (!title) continue;
+    const cached = getCached(posterCache, `wiki:${title.toLowerCase()}`);
+    if (cached !== null) {
+      if (cached) result.set(title, cached);
+    } else if (!pending.includes(title)) {
+      pending.push(title);
+    }
+  }
+
+  for (let i = 0; i < pending.length; i += 40) {
+    const chunk = pending.slice(i, i + 40);
+    try {
+      const url = `${WIKIPEDIA_API}?action=query&titles=${encodeURIComponent(chunk.join('|'))}&prop=pageimages&piprop=thumbnail&pithumbsize=240&pilicense=any&redirects=1&format=json`;
+      const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
+
+      const normMap = new Map<string, string>();
+      for (const n of data.query?.normalized || []) normMap.set(n.from, n.to);
+      const redirMap = new Map<string, string>();
+      for (const r of data.query?.redirects || []) redirMap.set(r.from, r.to);
+
+      const pageThumbs = new Map<string, string>();
+      for (const p of Object.values(data.query?.pages || {})) {
+        if (p.title && p.thumbnail?.source) {
+          pageThumbs.set(p.title, p.thumbnail.source);
+        }
+      }
+
+      for (const orig of chunk) {
+        const afterNorm = normMap.get(orig) || orig;
+        const afterRedir = redirMap.get(afterNorm) || afterNorm;
+        const thumb = pageThumbs.get(afterRedir) || pageThumbs.get(afterNorm) || pageThumbs.get(orig) || '';
+        setCached(posterCache, `wiki:${orig.toLowerCase()}`, thumb, 24 * 60 * 60 * 1000);
+        if (thumb) result.set(orig, thumb);
+      }
+    } catch {
+      // ignore batch errors so search results still return quickly
+    }
+  }
+
+  return result;
+}
+
+export async function resolvePosterForTitle(
+  title: string,
+  year: string = '',
+  rawIndustry?: string
+): Promise<string | undefined> {
+  const industry = normalizeIndustry(rawIndustry);
+  const cleanTitle = stripBrackets(title);
+  if (!cleanTitle) return undefined;
+  const cacheKey = `title:${cleanTitle.toLowerCase()}:${year}:${industry}`;
+  const cached = getCached(posterCache, cacheKey);
+  if (cached !== null) return cached || undefined;
+
+  let resolved = '';
+  try {
+    const wikiHits = await searchWikipediaMovies(`${cleanTitle}${year ? ` ${year}` : ''}`, industry);
+    const normTarget = cleanTitle.toLowerCase();
+    const bestWiki =
+      wikiHits.find((w) => w.posterUrl && w.title.toLowerCase() === normTarget && (!year || w.year === year)) ||
+      wikiHits.find((w) => w.posterUrl && w.title.toLowerCase() === normTarget) ||
+      wikiHits.find((w) => w.posterUrl && w.title.toLowerCase().includes(normTarget));
+    if (bestWiki?.posterUrl) resolved = bestWiki.posterUrl;
+  } catch {
+    // fallback to imdb
+  }
+
+  if (!resolved) {
+    try {
+      const imdbHits = await searchImdbMovies(cleanTitle);
+      const normTarget = cleanTitle.toLowerCase();
+      const bestImdb =
+        imdbHits.find((m) => m.posterUrl && m.title.toLowerCase() === normTarget && (!year || m.year === year)) ||
+        imdbHits.find((m) => m.posterUrl && m.title.toLowerCase() === normTarget);
+      if (bestImdb?.posterUrl) resolved = bestImdb.posterUrl;
+    } catch {
+      // ignore
+    }
+  }
+
+  setCached(posterCache, cacheKey, resolved, 24 * 60 * 60 * 1000);
+  return resolved || undefined;
+}
+
+async function enrichSearchPosters(items: MovieSuggestion[]): Promise<void> {
+  const wikiMissing = items
+    .filter((item) => !item.posterUrl && item.id.startsWith('wiki:'))
+    .map((item) => item.id.slice(5));
+
+  if (wikiMissing.length > 0) {
+    const batchMap = await fetchBatchWikiPosters(wikiMissing);
+    for (const item of items) {
+      if (!item.posterUrl && item.id.startsWith('wiki:')) {
+        const hit = batchMap.get(item.id.slice(5));
+        if (hit) item.posterUrl = hit;
+      }
+    }
+  }
+
+  const remaining = items.filter((item) => !item.posterUrl).slice(0, 8);
+  if (remaining.length === 0) return;
+
+  await Promise.allSettled(
+    remaining.map(async (item) => {
+      const poster = await resolvePosterForTitle(
+        item.title,
+        item.year,
+        item.industry === 'other' ? 'all' : item.industry
+      );
+      if (poster) item.posterUrl = poster;
+    })
+  );
 }
 
 function cleanWikiFilmTitle(title: string): string {
@@ -537,7 +668,7 @@ async function searchWikipediaMovies(
 ): Promise<MovieSuggestion[]> {
   const indWord = industry !== 'all' ? ` ${INDUSTRY_KEYWORDS[industry]}` : '';
   const gsrsearch = `${query}${indWord} film`;
-  const url = `${WIKIPEDIA_API}?action=query&generator=search&gsrsearch=${encodeURIComponent(gsrsearch)}&gsrlimit=10&prop=extracts|pageimages&exintro=1&explaintext=1&exsentences=1&piprop=thumbnail&pithumbsize=100&format=json`;
+  const url = `${WIKIPEDIA_API}?action=query&generator=search&gsrsearch=${encodeURIComponent(gsrsearch)}&gsrlimit=10&prop=extracts|pageimages&exintro=1&explaintext=1&exsentences=1&piprop=thumbnail&pithumbsize=240&pilicense=any&format=json`;
   const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
 
   const pages = Object.values(data.query?.pages || {}).sort(
@@ -549,10 +680,17 @@ async function searchWikipediaMovies(
     const extract = p.extract || '';
     const lowerExtract = extract.toLowerCase();
     const lowerTitle = p.title.toLowerCase();
+    const isBio =
+      /\b(is|was)\s+(an?|the)\s+[^.]*\b(actor|actress|filmmaker|film director|film producer|screenwriter|cinematographer|playback singer|composer)\b/.test(
+        lowerExtract
+      ) && !lowerTitle.includes('film)');
     const isFilm =
       (lowerExtract.includes(' film') || lowerTitle.includes('film)')) &&
+      !isBio &&
       !lowerExtract.includes('soundtrack album') &&
       !lowerExtract.includes('discography') &&
+      !lowerTitle.includes('filmography') &&
+      !lowerTitle.includes('discography') &&
       !lowerTitle.startsWith('list of ');
 
     if (!isFilm) continue;
@@ -599,7 +737,7 @@ async function searchImdbMovies(query: string): Promise<MovieSuggestion[]> {
       title: item.l || query,
       year: item.y ? String(item.y) : '',
       industry: 'other',
-      posterUrl: item.i?.imageUrl,
+      posterUrl: compactImdbPoster(item.i?.imageUrl),
       source: 'imdb',
       castPreview: item.s,
     }));
@@ -719,7 +857,7 @@ async function resolveHeroAndHeroineFromNames(
 }
 
 async function getWikipediaMovieDetails(pageTitle: string): Promise<MovieDetails | null> {
-  const url = `${WIKIPEDIA_API}?action=query&titles=${encodeURIComponent(pageTitle)}&prop=revisions|extracts&rvprop=content&rvsection=0&exintro=1&explaintext=1&exsentences=2&redirects=1&format=json`;
+  const url = `${WIKIPEDIA_API}?action=query&titles=${encodeURIComponent(pageTitle)}&prop=revisions|extracts|pageimages&rvprop=content&rvsection=0&exintro=1&explaintext=1&exsentences=2&piprop=thumbnail&pithumbsize=340&pilicense=any&redirects=1&format=json`;
   const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
   const page = Object.values(data.query?.pages || {})[0];
   if (!page || !page.title || page.title.startsWith('List of ')) return null;
@@ -761,6 +899,7 @@ async function getWikipediaMovieDetails(pageTitle: string): Promise<MovieDetails
     heroine,
     year,
     industry,
+    posterUrl: page.thumbnail?.source,
     cast: castOptions,
     hints,
   };
@@ -1106,10 +1245,11 @@ export async function getMoviesByActor(
   }
 
   const q = query.trim().toLowerCase();
-  const filtered = q
-    ? allActorMovies.filter((m) => m.title.toLowerCase().includes(q))
-    : allActorMovies;
-  return filtered.slice(0, 25);
+  const filtered = (
+    q ? allActorMovies.filter((m) => m.title.toLowerCase().includes(q)) : allActorMovies
+  ).slice(0, 20);
+  await enrichSearchPosters(filtered);
+  return filtered;
 }
 
 function searchCatalog(query: string, industry: MovieIndustry): MovieSuggestion[] {
@@ -1142,7 +1282,9 @@ export async function searchMovies(
   }
   const trimmed = query.trim();
   if (!trimmed) {
-    return searchCatalog('', industry);
+    const initialCatalog = searchCatalog('', industry);
+    await enrichSearchPosters(initialCatalog);
+    return initialCatalog;
   }
 
   const cacheKey = `${industry}:${trimmed.toLowerCase()}`;
@@ -1166,24 +1308,45 @@ export async function searchMovies(
 
   const [wikiSettled, imdbSettled] = await Promise.allSettled([
     searchWikipediaMovies(trimmed, industry),
-    industry === 'all' || industry === 'hollywood'
-      ? searchImdbMovies(trimmed)
-      : Promise.resolve([] as MovieSuggestion[]),
+    searchImdbMovies(trimmed),
   ]);
 
   const wikiResults = wikiSettled.status === 'fulfilled' ? wikiSettled.value : [];
   const imdbResults = imdbSettled.status === 'fulfilled' ? imdbSettled.value : [];
+  const includeImdbInList = industry === 'all' || industry === 'hollywood';
 
-  const seen = new Set<string>();
+  const byKey = new Map<string, MovieSuggestion>();
   const combined: MovieSuggestion[] = [];
-  for (const item of [...catalogMatches, ...wikiResults, ...imdbResults]) {
+  const mergeItems = [...catalogMatches, ...wikiResults, ...(includeImdbInList ? imdbResults : [])];
+  for (const item of mergeItems) {
     const key = `${item.title.toLowerCase()}:${item.year}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const existing = byKey.get(key);
+    if (existing) {
+      if (!existing.posterUrl && item.posterUrl) {
+        existing.posterUrl = item.posterUrl;
+      }
+      continue;
+    }
+    byKey.set(key, item);
     combined.push(item);
   }
 
+  // Also enrich posters from IMDb results when industry filter excluded IMDb rows from the main list
+  if (!includeImdbInList && imdbResults.length > 0) {
+    for (const item of combined) {
+      if (item.posterUrl) continue;
+      const imdbHit = imdbResults.find(
+        (m) =>
+          m.posterUrl &&
+          m.title.toLowerCase() === item.title.toLowerCase() &&
+          (!item.year || !m.year || m.year === item.year)
+      );
+      if (imdbHit?.posterUrl) item.posterUrl = imdbHit.posterUrl;
+    }
+  }
+
   const finalResults = combined.slice(0, 10);
+  await enrichSearchPosters(finalResults);
   if (finalResults.length > 0) {
     setCached(searchCache, cacheKey, finalResults, 5 * 60 * 1000);
   }
@@ -1250,19 +1413,23 @@ export async function getMovieDetails(id: string): Promise<MovieDetails | null> 
   const cat = CURATED_CATALOG.find((m) => m.id === id);
   if (!cat) return null;
 
-  return {
+  const posterUrl = await resolvePosterForTitle(cat.title, cat.year, cat.industry);
+  const details: MovieDetails = {
     id: cat.id,
     title: cat.title,
     hero: cat.hero,
     heroine: cat.heroine,
     year: cat.year,
     industry: cat.industry,
+    posterUrl,
     hints: [
       { label: 'Industry', value: industryLabel(cat.industry) },
       { label: 'Release Year', value: cat.year },
       { label: 'Genre', value: cat.genre },
     ],
   };
+  setCached(detailsCache, id, details, 30 * 60 * 1000);
+  return details;
 }
 
 async function getRandomWikipediaCategoryMovie(
@@ -1405,6 +1572,7 @@ export async function getRandomMovie(
   }
 
   const picked = pool[Math.floor(Math.random() * pool.length)] || CURATED_CATALOG[0];
+  const posterUrl = await resolvePosterForTitle(picked.title, picked.year, picked.industry);
 
   return {
     id: picked.id,
@@ -1413,6 +1581,7 @@ export async function getRandomMovie(
     heroine: picked.heroine,
     year: picked.year,
     industry: picked.industry,
+    posterUrl,
     hints: [
       { label: 'Industry', value: industryLabel(picked.industry) },
       { label: 'Release Year', value: picked.year },

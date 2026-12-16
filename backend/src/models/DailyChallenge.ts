@@ -20,6 +20,7 @@ export interface IDailyChallenge extends Document {
     hero: string;
     heroine: string;
     movie: string;
+    posterUrl?: string;
   };
   maskedAnswers: {
     hero: string;
@@ -40,6 +41,7 @@ const dailyChallengeSchema = new Schema<IDailyChallenge>(
         hero: { type: String, required: true },
         heroine: { type: String, required: true },
         movie: { type: String, required: true },
+        posterUrl: { type: String },
       },
       select: false,
       required: true,

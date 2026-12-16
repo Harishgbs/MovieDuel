@@ -5,7 +5,7 @@ import { User } from '../models/User';
 import { MatchHistory } from '../models/MatchHistory';
 import { generateRoomCode } from '../utils/roomCode';
 import { maskAnswer, normalizeGuess, isGuessMatch, revealOneLetter, matchAnyUnsolvedCategory } from '../utils/gameText';
-import { getRandomMovie } from '../services/movieService';
+import { getRandomMovie, resolvePosterForTitle } from '../services/movieService';
 
 const ROOM_TTL = 30 * 60 * 1000;
 const GAME_TIMER = 120;
@@ -193,7 +193,12 @@ async function completeCurrentRound(
 ) {
   clearRoomTimer(code);
   const previousAnswers = room.answers
-    ? { hero: room.answers.hero, heroine: room.answers.heroine, movie: room.answers.movie }
+    ? {
+        hero: room.answers.hero,
+        heroine: room.answers.heroine,
+        movie: room.answers.movie,
+        posterUrl: room.answers.posterUrl,
+      }
     : { hero: '', heroine: '', movie: '' };
 
   room.roundHistory.push({
@@ -247,6 +252,7 @@ async function completeCurrentRound(
       hero: randomMovie.hero,
       heroine: randomMovie.heroine,
       movie: randomMovie.title,
+      posterUrl: randomMovie.posterUrl,
     };
     room.maskedAnswers = {
       hero: maskAnswer(randomMovie.hero),
@@ -301,6 +307,7 @@ async function handleRoomTimeout(io: Server, code: string) {
         hero: randomMovie.hero,
         heroine: randomMovie.heroine,
         movie: randomMovie.title,
+        posterUrl: randomMovie.posterUrl,
       };
       room.maskedAnswers = {
         hero: maskAnswer(randomMovie.hero),
@@ -353,11 +360,14 @@ export function gameHandler(io: Server, socket: Socket): void {
         movie: maskAnswer(movie.trim()),
       };
 
+      const resolvedIndustry = typeof industry === 'string' && industry ? industry : 'all';
+      const posterUrl = await resolvePosterForTitle(movie.trim(), '', resolvedIndustry);
+
       const room = new Room({
         code,
         hostId: socket.data.userId,
         setterId: socket.data.userId,
-        industry: typeof industry === 'string' && industry ? industry : 'all',
+        industry: resolvedIndustry,
         isPublic: Boolean(isPublic),
         maxRounds: rounds,
         currentRound: 1,
@@ -366,6 +376,7 @@ export function gameHandler(io: Server, socket: Socket): void {
           hero: hero.trim(),
           heroine: heroine.trim(),
           movie: movie.trim(),
+          posterUrl,
         },
         maskedAnswers: initialMasked,
         usedMovies: [movie.trim()],
@@ -620,10 +631,13 @@ export function gameHandler(io: Server, socket: Socket): void {
         return;
       }
 
+      const posterUrl = await resolvePosterForTitle(movie.trim(), '', room.industry);
+
       room.answers = {
         hero: hero.trim(),
         heroine: heroine.trim(),
         movie: movie.trim(),
+        posterUrl,
       };
       room.maskedAnswers = {
         hero: maskAnswer(hero.trim()),

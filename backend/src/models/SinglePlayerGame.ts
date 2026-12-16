@@ -7,6 +7,7 @@ export interface ISinglePlayerGame extends Document {
     hero: string;
     heroine: string;
     movie: string;
+    posterUrl?: string;
   };
   maskedAnswers: {
     hero: string;
@@ -38,6 +39,7 @@ const singlePlayerGameSchema = new Schema<ISinglePlayerGame>(
         hero: { type: String, required: true },
         heroine: { type: String, required: true },
         movie: { type: String, required: true },
+        posterUrl: { type: String },
       },
       select: false,
       required: true,

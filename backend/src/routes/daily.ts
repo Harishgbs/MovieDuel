@@ -4,7 +4,7 @@ import { authenticateToken, AuthRequest } from '../middleware/auth';
 import { DailyChallenge, IDailyChallenge } from '../models/DailyChallenge';
 import { MatchHistory } from '../models/MatchHistory';
 import { User } from '../models/User';
-import { getDailySeedMovie } from '../services/movieService';
+import { getDailySeedMovie, resolvePosterForTitle } from '../services/movieService';
 import { maskAnswer, isGuessMatch, revealOneLetter, matchAnyUnsolvedCategory } from '../utils/gameText';
 
 const router = Router();
@@ -27,6 +27,7 @@ async function getOrCreateDaily(dateKey: string): Promise<IDailyChallenge> {
   if (existing) return existing;
 
   const movie = getDailySeedMovie(dateKey);
+  const posterUrl = await resolvePosterForTitle(movie.title, movie.year, movie.industry);
   const created = new DailyChallenge({
     dateKey,
     industry: movie.industry,
@@ -34,6 +35,7 @@ async function getOrCreateDaily(dateKey: string): Promise<IDailyChallenge> {
       hero: movie.hero,
       heroine: movie.heroine,
       movie: movie.title,
+      posterUrl,
     },
     maskedAnswers: {
       hero: maskAnswer(movie.hero),

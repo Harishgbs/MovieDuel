@@ -43,6 +43,7 @@ router.post('/start', authenticateToken, async (req: AuthRequest, res: Response)
         hero: movie.hero,
         heroine: movie.heroine,
         movie: movie.title,
+        posterUrl: movie.posterUrl,
       },
       maskedAnswers,
       hints: movie.hints,
