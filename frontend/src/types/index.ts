@@ -31,9 +31,10 @@ export interface MovieSuggestion {
   year: string;
   industry: Exclude<MovieIndustry, 'all'> | 'other';
   posterUrl?: string;
-  source: 'tmdb' | 'wikidata' | 'catalog';
+  source: 'tmdb' | 'wikipedia' | 'imdb' | 'catalog';
   hero?: string;
   heroine?: string;
+  castPreview?: string;
 }
 
 export interface MovieDetails {
@@ -107,6 +108,7 @@ export interface GameState {
   roundHistory: RoundHistoryEntry[];
   buzzer: BuzzerState;
   winner: string | null;
+  offlinePlayerIds: string[];
   error: string | null;
 }
 

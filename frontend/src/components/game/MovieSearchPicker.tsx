@@ -38,7 +38,9 @@ export function MovieSearchPicker({
   const [showDropdown, setShowDropdown] = useState(false);
   const [searching, setSearching] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
+  const [searchWarning, setSearchWarning] = useState('');
   const skipSearchRef = useRef(false);
+  const searchSeqRef = useRef(0);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -71,19 +73,27 @@ export function MovieSearchPicker({
     const query = movie.trim();
     if (!query) {
       setSuggestions([]);
+      setSearchWarning('');
       return;
     }
 
+    const seq = ++searchSeqRef.current;
     const timer = setTimeout(async () => {
       setSearching(true);
+      setSearchWarning('');
       try {
         const res = await api.movies.search(query, industry);
+        if (seq !== searchSeqRef.current) return;
         setSuggestions(res.suggestions || []);
         setShowDropdown(true);
       } catch {
+        if (seq !== searchSeqRef.current) return;
         setSuggestions([]);
+        setSearchWarning('Online search unavailable right now — you can still enter Movie, Hero & Heroine manually.');
       } finally {
-        setSearching(false);
+        if (seq === searchSeqRef.current) {
+          setSearching(false);
+        }
       }
     }, 250);
 
@@ -192,8 +202,9 @@ export function MovieSearchPicker({
                 )}
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-white truncate">{item.title}</p>
-                  <p className="text-xs text-gray-400">
+                  <p className="text-xs text-gray-400 truncate">
                     {item.year || 'Movie'} · {item.industry}
+                    {item.castPreview ? ` · ${item.castPreview}` : ''}
                   </p>
                 </div>
                 <span className="text-[10px] px-2 py-0.5 rounded bg-duel-purple/20 text-duel-purple-light uppercase">
@@ -204,6 +215,10 @@ export function MovieSearchPicker({
           </div>
         )}
       </div>
+
+      {searchWarning && (
+        <p className="text-xs text-amber-400">{searchWarning}</p>
+      )}
 
       {loadingDetails && (
         <p className="flex items-center gap-1.5 text-xs text-duel-accent">

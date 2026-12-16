@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect, useCallback, ReactNode } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef, ReactNode } from 'react';
 import { useSocket } from './SocketContext';
 import { useAuth } from './AuthContext';
 import { GameState, MaskedAnswers, Player, Guess, Hint, RoundHistoryEntry } from '../types';
@@ -29,6 +29,7 @@ const initialGameState: GameState = {
     lastMessage: null,
   },
   winner: null,
+  offlinePlayerIds: [],
   error: null,
 };
 
@@ -50,12 +51,27 @@ interface GameContextValue {
 const GameContext = createContext<GameContextValue | undefined>(undefined);
 
 export function GameProvider({ children }: { children: ReactNode }) {
-  const { socket } = useSocket();
+  const { socket, isOnline } = useSocket();
   const { user } = useAuth();
   const [game, setGame] = useState<GameState>(initialGameState);
+  const roomCodeRef = useRef<string>('');
+  const statusRef = useRef<GameState['status']>('idle');
+
+  useEffect(() => {
+    roomCodeRef.current = game.roomCode;
+    statusRef.current = game.status;
+  }, [game.roomCode, game.status]);
 
   useEffect(() => {
     if (!socket) return;
+
+    const handleReconnectSync = () => {
+      if (roomCodeRef.current && statusRef.current !== 'finished') {
+        socket.emit('room:join', { roomCode: roomCodeRef.current });
+      }
+    };
+
+    socket.on('connect', handleReconnectSync);
 
     socket.on(
       'room:created',
@@ -136,8 +152,21 @@ export function GameProvider({ children }: { children: ReactNode }) {
             attemptedPlayerIds: data.buzzer?.attemptedPlayerIds || [],
             lastMessage: null,
           },
+          offlinePlayerIds: [],
           error: null,
         }));
+      }
+    );
+
+    socket.on(
+      'room:player-status',
+      (data: { userId: string; online: boolean }) => {
+        setGame((prev) => {
+          const nextOffline = data.online
+            ? prev.offlinePlayerIds.filter((id) => id !== data.userId)
+            : Array.from(new Set([...prev.offlinePlayerIds, data.userId]));
+          return { ...prev, offlinePlayerIds: nextOffline };
+        });
       }
     );
 
@@ -382,8 +411,10 @@ export function GameProvider({ children }: { children: ReactNode }) {
     });
 
     return () => {
+      socket.off('connect', handleReconnectSync);
       socket.off('room:created');
       socket.off('room:synced');
+      socket.off('room:player-status');
       socket.off('game:started');
       socket.off('guess:result');
       socket.off('round:ended');
@@ -401,18 +432,36 @@ export function GameProvider({ children }: { children: ReactNode }) {
 
   const createRoom = useCallback(
     (hero: string, heroine: string, movie: string, industry: string, maxRounds: number) => {
+      if (!isOnline || !socket.connected) {
+        setGame((prev) => ({
+          ...prev,
+          error: 'Connecting to game server... Please check your connection and try again.',
+        }));
+        if (isOnline && !socket.connected) socket.connect();
+        return;
+      }
       setGame((prev) => ({ ...prev, error: null }));
       socket.emit('room:create', { hero, heroine, movie, industry, maxRounds });
     },
-    [socket]
+    [socket, isOnline]
   );
 
   const joinRoom = useCallback(
     (code: string) => {
+      if (!isOnline || !socket.connected) {
+        roomCodeRef.current = code.trim().toUpperCase();
+        setGame((prev) => ({
+          ...prev,
+          roomCode: code.trim().toUpperCase(),
+          error: 'Connecting to game server... Will join automatically once connected.',
+        }));
+        if (isOnline && !socket.connected) socket.connect();
+        return;
+      }
       setGame((prev) => ({ ...prev, error: null }));
       socket.emit('room:join', { roomCode: code });
     },
-    [socket]
+    [socket, isOnline]
   );
 
   const submitGuess = useCallback(

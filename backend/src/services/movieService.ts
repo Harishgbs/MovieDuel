@@ -29,9 +29,10 @@ export interface MovieSuggestion {
   year: string;
   industry: Exclude<MovieIndustry, 'all'> | 'other';
   posterUrl?: string;
-  source: 'tmdb' | 'wikidata' | 'catalog';
+  source: 'tmdb' | 'wikipedia' | 'imdb' | 'catalog';
   hero?: string;
   heroine?: string;
+  castPreview?: string;
 }
 
 export interface MovieDetails {
@@ -70,6 +71,84 @@ const INDUSTRY_TO_LANGUAGE: Record<Exclude<MovieIndustry, 'all'>, string> = {
   bollywood: 'hi',
   mollywood: 'ml',
   sandalwood: 'kn',
+};
+
+const INDUSTRY_KEYWORDS: Record<Exclude<MovieIndustry, 'all'>, string> = {
+  hollywood: 'American',
+  kollywood: 'Tamil',
+  tollywood: 'Telugu',
+  bollywood: 'Hindi',
+  mollywood: 'Malayalam',
+  sandalwood: 'Kannada',
+};
+
+const WIKIPEDIA_CATEGORIES: Record<Exclude<MovieIndustry, 'all'>, string[]> = {
+  hollywood: [
+    'Category:2024_American_films',
+    'Category:2023_American_films',
+    'Category:2022_American_films',
+    'Category:2021_American_films',
+    'Category:2020_American_films',
+    'Category:2019_American_films',
+    'Category:2018_American_films',
+    'Category:2017_American_films',
+  ],
+  kollywood: [
+    'Category:2024_Tamil-language_films',
+    'Category:2023_Tamil-language_films',
+    'Category:2022_Tamil-language_films',
+    'Category:2021_Tamil-language_films',
+    'Category:2020_Tamil-language_films',
+    'Category:2019_Tamil-language_films',
+    'Category:2018_Tamil-language_films',
+    'Category:2017_Tamil-language_films',
+    'Category:2016_Tamil-language_films',
+    'Category:2015_Tamil-language_films',
+  ],
+  tollywood: [
+    'Category:2024_Telugu-language_films',
+    'Category:2023_Telugu-language_films',
+    'Category:2022_Telugu-language_films',
+    'Category:2021_Telugu-language_films',
+    'Category:2020_Telugu-language_films',
+    'Category:2019_Telugu-language_films',
+    'Category:2018_Telugu-language_films',
+    'Category:2017_Telugu-language_films',
+    'Category:2016_Telugu-language_films',
+    'Category:2015_Telugu-language_films',
+  ],
+  bollywood: [
+    'Category:2024_Hindi-language_films',
+    'Category:2023_Hindi-language_films',
+    'Category:2022_Hindi-language_films',
+    'Category:2021_Hindi-language_films',
+    'Category:2020_Hindi-language_films',
+    'Category:2019_Hindi-language_films',
+    'Category:2018_Hindi-language_films',
+    'Category:2017_Hindi-language_films',
+    'Category:2016_Hindi-language_films',
+    'Category:2015_Hindi-language_films',
+  ],
+  mollywood: [
+    'Category:2024_Malayalam-language_films',
+    'Category:2023_Malayalam-language_films',
+    'Category:2022_Malayalam-language_films',
+    'Category:2021_Malayalam-language_films',
+    'Category:2020_Malayalam-language_films',
+    'Category:2019_Malayalam-language_films',
+    'Category:2018_Malayalam-language_films',
+    'Category:2017_Malayalam-language_films',
+  ],
+  sandalwood: [
+    'Category:2024_Kannada-language_films',
+    'Category:2023_Kannada-language_films',
+    'Category:2022_Kannada-language_films',
+    'Category:2021_Kannada-language_films',
+    'Category:2020_Kannada-language_films',
+    'Category:2019_Kannada-language_films',
+    'Category:2018_Kannada-language_films',
+    'Category:2017_Kannada-language_films',
+  ],
 };
 
 const CURATED_CATALOG: CatalogMovie[] = [
@@ -196,8 +275,36 @@ const CURATED_CATALOG: CatalogMovie[] = [
 ];
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
-const WIKIDATA_API = 'https://www.wikidata.org/w/api.php';
-const USER_AGENT = 'MovieDuel/1.0 (https://github.com/movie-duel)';
+const WIKIPEDIA_API = 'https://en.wikipedia.org/w/api.php';
+const IMDB_SUGGEST_BASE = 'https://v3.sg.media-imdb.com/suggestion';
+const USER_AGENT = 'MovieDuelApp/1.0 (https://movie-duel-jet.vercel.app)';
+
+interface CacheEntry<T> {
+  value: T;
+  expiresAt: number;
+}
+
+const searchCache = new Map<string, CacheEntry<MovieSuggestion[]>>();
+const detailsCache = new Map<string, CacheEntry<MovieDetails>>();
+const categoryPoolCache = new Map<string, CacheEntry<string[]>>();
+
+function getCached<T>(cache: Map<string, CacheEntry<T>>, key: string): T | null {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    cache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function setCached<T>(cache: Map<string, CacheEntry<T>>, key: string, value: T, ttlMs: number) {
+  if (cache.size > 500) {
+    const firstKey = cache.keys().next().value;
+    if (firstKey) cache.delete(firstKey);
+  }
+  cache.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
 
 function getTmdbKey(): string | null {
   const key = process.env.TMDB_API_KEY?.trim();
@@ -220,7 +327,7 @@ async function fetchJson<T>(url: string, headers: Record<string, string> = {}): 
       Accept: 'application/json',
       ...headers,
     },
-    signal: AbortSignal.timeout(4000),
+    signal: AbortSignal.timeout(4500),
   });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
@@ -228,6 +335,7 @@ async function fetchJson<T>(url: string, headers: Record<string, string> = {}): 
   return (await res.json()) as T;
 }
 
+// --- TMDB (Optional Free API Key) ---
 interface TmdbMovieResult {
   id: number;
   title: string;
@@ -238,7 +346,7 @@ interface TmdbMovieResult {
 
 interface TmdbCastMember {
   name: string;
-  gender: number; // 1 = female, 2 = male, 0 = unspecified
+  gender: number;
   order: number;
 }
 
@@ -253,7 +361,7 @@ interface TmdbMovieDetailResponse {
   };
 }
 
-function extractHeroAndHeroine(cast: TmdbCastMember[]): { hero: string; heroine: string } {
+function extractTmdbHeroAndHeroine(cast: TmdbCastMember[]): { hero: string; heroine: string } {
   const sorted = [...cast].sort((a, b) => a.order - b.order);
   const maleLead = sorted.find((c) => c.gender === 2) || sorted[0];
   const femaleLead =
@@ -275,7 +383,7 @@ async function searchTmdb(
   const data = await fetchJson<{ results: TmdbMovieResult[] }>(url);
   const targetLang = industry !== 'all' ? INDUSTRY_TO_LANGUAGE[industry] : null;
 
-  const mapped: MovieSuggestion[] = (data.results || [])
+  return (data.results || [])
     .filter((m) => (targetLang ? m.original_language === targetLang : true))
     .slice(0, 8)
     .map((m) => ({
@@ -286,15 +394,13 @@ async function searchTmdb(
       posterUrl: m.poster_path ? `https://image.tmdb.org/t/p/w92${m.poster_path}` : undefined,
       source: 'tmdb',
     }));
-
-  return mapped;
 }
 
 async function getTmdbDetails(tmdbId: string, apiKey: string): Promise<MovieDetails> {
   const url = `${TMDB_BASE}/movie/${encodeURIComponent(tmdbId)}?api_key=${encodeURIComponent(apiKey)}&append_to_response=credits`;
   const data = await fetchJson<TmdbMovieDetailResponse>(url);
   const cast = data.credits?.cast || [];
-  const { hero, heroine } = extractHeroAndHeroine(cast);
+  const { hero, heroine } = extractTmdbHeroAndHeroine(cast);
   const ind = (data.original_language && LANGUAGE_TO_INDUSTRY[data.original_language]) || 'other';
   const year = data.release_date ? data.release_date.slice(0, 4) : '';
 
@@ -315,112 +421,244 @@ async function getTmdbDetails(tmdbId: string, apiKey: string): Promise<MovieDeta
   };
 }
 
-interface WikidataSearchResponse {
-  search?: {
-    id: string;
-    label?: string;
-    description?: string;
-  }[];
+// --- Wikipedia + IMDb Suggest (100% Free, Zero API Key) ---
+interface WikipediaSearchPage {
+  title: string;
+  index?: number;
+  extract?: string;
+  thumbnail?: { source?: string };
 }
 
-interface WikidataEntity {
-  labels?: Record<string, { value: string }>;
-  claims?: Record<string, { mainsnak?: { datavalue?: { value?: { id?: string; time?: string } } } }[]>;
+interface WikipediaQueryResponse {
+  query?: {
+    pages?: Record<
+      string,
+      WikipediaSearchPage & {
+        revisions?: { '*': string }[];
+      }
+    >;
+    categorymembers?: { title: string }[];
+  };
 }
 
-interface WikidataEntitiesResponse {
-  entities?: Record<string, WikidataEntity>;
+function cleanWikiFilmTitle(title: string): string {
+  return title.replace(/\s*\((?:\d{4}\s+)?(?:[A-Za-z-]+\s+)?film\)\s*$/i, '').trim();
 }
 
-const WIKIDATA_LANGUAGE_QIDS: Record<string, Exclude<MovieIndustry, 'all'>> = {
-  Q1860: 'hollywood', // English
-  Q5885: 'kollywood', // Tamil
-  Q8097: 'tollywood', // Telugu
-  Q1568: 'bollywood', // Hindi
-  Q36236: 'mollywood', // Malayalam
-  Q33673: 'sandalwood', // Kannada
-};
+function detectIndustryFromText(text: string): Exclude<MovieIndustry, 'all'> | 'other' {
+  const lower = text.toLowerCase();
+  if (/\btamil\b/.test(lower)) return 'kollywood';
+  if (/\btelugu\b/.test(lower)) return 'tollywood';
+  if (/\bhindi\b/.test(lower) || lower.includes('bollywood')) return 'bollywood';
+  if (/\bmalayalam\b/.test(lower)) return 'mollywood';
+  if (/\bkannada\b/.test(lower)) return 'sandalwood';
+  if (
+    lower.includes('american') ||
+    lower.includes('british') ||
+    lower.includes('english-language') ||
+    lower.includes('hollywood')
+  ) {
+    return 'hollywood';
+  }
+  return 'other';
+}
 
-async function searchWikidata(
+function extractYearFromText(text: string): string {
+  const m = text.match(/\b(19\d{2}|20\d{2})\b/);
+  return m ? m[1] : '';
+}
+
+async function searchWikipediaMovies(
   query: string,
   industry: MovieIndustry
 ): Promise<MovieSuggestion[]> {
-  const industryHint = industry !== 'all' ? ` ${industryLabel(industry).split(' ')[0]} film` : ' film';
-  const searchTerm = `${query}${industryHint}`;
-  const url = `${WIKIDATA_API}?action=wbsearchentities&search=${encodeURIComponent(searchTerm)}&language=en&format=json&type=item&limit=8`;
-  const data = await fetchJson<WikidataSearchResponse>(url, { 'User-Agent': USER_AGENT });
+  const indWord = industry !== 'all' ? ` ${INDUSTRY_KEYWORDS[industry]}` : '';
+  const gsrsearch = `${query}${indWord} film`;
+  const url = `${WIKIPEDIA_API}?action=query&generator=search&gsrsearch=${encodeURIComponent(gsrsearch)}&gsrlimit=10&prop=extracts|pageimages&exintro=1&explaintext=1&exsentences=1&piprop=thumbnail&pithumbsize=100&format=json`;
+  const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
 
-  const filmResults = (data.search || []).filter((item) => {
-    const desc = (item.description || '').toLowerCase();
-    return desc.includes('film') || desc.includes('movie');
-  });
+  const pages = Object.values(data.query?.pages || {}).sort(
+    (a, b) => (a.index ?? 99) - (b.index ?? 99)
+  );
 
-  return filmResults.slice(0, 6).map((item) => {
-    const yearMatch = (item.description || '').match(/\b(19\d{2}|20\d{2})\b/);
-    return {
-      id: `wd:${item.id}`,
-      title: item.label || query,
-      year: yearMatch ? yearMatch[1] : '',
-      industry: industry !== 'all' ? industry : 'other',
-      source: 'wikidata',
-    };
-  });
+  const suggestions: MovieSuggestion[] = [];
+  for (const p of pages) {
+    const extract = p.extract || '';
+    const lowerExtract = extract.toLowerCase();
+    const lowerTitle = p.title.toLowerCase();
+    const isFilm =
+      (lowerExtract.includes(' film') || lowerTitle.includes('film)')) &&
+      !lowerExtract.includes('soundtrack album') &&
+      !lowerExtract.includes('discography') &&
+      !lowerTitle.startsWith('list of ');
+
+    if (!isFilm) continue;
+
+    const detectedInd = detectIndustryFromText(`${p.title} ${extract}`);
+    if (industry !== 'all' && detectedInd !== 'other' && detectedInd !== industry) {
+      continue;
+    }
+
+    suggestions.push({
+      id: `wiki:${p.title}`,
+      title: cleanWikiFilmTitle(p.title),
+      year: extractYearFromText(`${p.title} ${extract}`),
+      industry: detectedInd !== 'other' ? detectedInd : industry !== 'all' ? industry : 'other',
+      posterUrl: p.thumbnail?.source,
+      source: 'wikipedia',
+    });
+  }
+
+  return suggestions.slice(0, 8);
 }
 
-async function getWikidataDetails(qid: string): Promise<MovieDetails> {
-  const filmUrl = `${WIKIDATA_API}?action=wbgetentities&ids=${encodeURIComponent(qid)}&props=labels|claims&languages=en&format=json`;
-  const filmData = await fetchJson<WikidataEntitiesResponse>(filmUrl, { 'User-Agent': USER_AGENT });
-  const entity = filmData.entities?.[qid];
-  if (!entity) throw new Error('Movie not found');
+interface ImdbSuggestItem {
+  id: string;
+  l?: string;
+  q?: string;
+  qid?: string;
+  y?: number;
+  s?: string;
+  i?: { imageUrl?: string };
+}
 
-  const title = entity.labels?.en?.value || '';
-  const castIds = (entity.claims?.P161 || [])
-    .map((c) => c.mainsnak?.datavalue?.value?.id)
-    .filter((id): id is string => Boolean(id))
-    .slice(0, 10);
+async function searchImdbMovies(query: string): Promise<MovieSuggestion[]> {
+  const clean = query.trim().toLowerCase();
+  const firstChar = clean.replace(/[^a-z0-9]/g, '')[0] || 'x';
+  const url = `${IMDB_SUGGEST_BASE}/${firstChar}/${encodeURIComponent(clean)}.json`;
+  const data = await fetchJson<{ d?: ImdbSuggestItem[] }>(url, { 'User-Agent': USER_AGENT });
 
-  const langId = entity.claims?.P364?.[0]?.mainsnak?.datavalue?.value?.id;
-  const industry = (langId && WIKIDATA_LANGUAGE_QIDS[langId]) || 'other';
+  return (data.d || [])
+    .filter((item) => item.id?.startsWith('tt') && (item.qid === 'movie' || item.q === 'feature' || item.q === 'movie'))
+    .slice(0, 6)
+    .map((item) => ({
+      id: `imdb:${item.l || query}${item.y ? ` (${item.y})` : ''}::${item.s || ''}`,
+      title: item.l || query,
+      year: item.y ? String(item.y) : '',
+      industry: 'other',
+      posterUrl: item.i?.imageUrl,
+      source: 'imdb',
+      castPreview: item.s,
+    }));
+}
 
-  const pubTime = entity.claims?.P577?.[0]?.mainsnak?.datavalue?.value?.time || '';
-  const yearMatch = pubTime.match(/\+?(\d{4})/);
-  const year = yearMatch ? yearMatch[1] : '';
+function parseStarringFromWikitext(wikitext: string): string[] {
+  const match = wikitext.match(/\|\s*starring\s*=([\s\S]*?)(?=\n\s*\||\n\}\})/);
+  if (!match) return [];
 
-  let hero = '';
-  let heroine = '';
+  let block = match[1];
+  // Remove HTML comments & ref tags
+  block = block.replace(/<!--[\s\S]*?-->/g, '').replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '').replace(/<ref[^/]*\/>/gi, '');
+  // Extract [[Display|Target]] or [[Name]]
+  const names: string[] = [];
+  const lines = block
+    .replace(/\{\{Plainlist\|/gi, '')
+    .replace(/\{\{ubl\|/gi, '')
+    .replace(/\{\{unbulleted list\|/gi, '')
+    .replace(/\}\}/g, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .split(/[\n*|]/);
 
-  if (castIds.length > 0) {
-    const peopleUrl = `${WIKIDATA_API}?action=wbgetentities&ids=${castIds.join('|')}&props=labels|claims&languages=en&format=json`;
-    const peopleData = await fetchJson<WikidataEntitiesResponse>(peopleUrl, { 'User-Agent': USER_AGENT });
-    const entities = peopleData.entities || {};
+  for (let line of lines) {
+    line = line.replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, '$2');
+    line = line.replace(/\[\[([^\]]+)\]\]/g, '$1');
+    line = line.replace(/['{}[\]]/g, '').trim();
+    if (!line || line.length < 2 || line.length > 45) continue;
+    if (/^(see list|various|cast|starring)$/i.test(line)) continue;
+    if (!names.includes(line)) names.push(line);
+  }
 
-    for (const pid of castIds) {
-      const person = entities[pid];
-      const name = person?.labels?.en?.value;
-      if (!name) continue;
-      const genderId = person?.claims?.P21?.[0]?.mainsnak?.datavalue?.value?.id;
-      if (!hero && genderId === 'Q6581097') {
-        hero = name;
-      } else if (!heroine && genderId === 'Q6581072') {
-        heroine = name;
+  return names.slice(0, 7);
+}
+
+function parseInfoboxField(wikitext: string, field: string): string {
+  const regex = new RegExp(`\\|\\s*${field}\\s*=([\\s\\S]*?)(?=\\n\\s*\\||\\n\\}\\})`, 'i');
+  const match = wikitext.match(regex);
+  if (!match) return '';
+  return match[1]
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<ref[^>]*>[\s\S]*?<\/ref>/gi, '')
+    .replace(/\[\[([^|\]]+)\|([^\]]+)\]\]/g, '$2')
+    .replace(/\[\[([^\]]+)\]\]/g, '$1')
+    .replace(/\{\{[^}]*\}\}/g, '')
+    .replace(/<br\s*\/?>/gi, ', ')
+    .replace(/[*[\]{}']/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+async function resolveHeroAndHeroineFromNames(
+  names: string[]
+): Promise<{ hero: string; heroine: string }> {
+  if (names.length === 0) return { hero: '', heroine: '' };
+  if (names.length === 1) return { hero: names[0], heroine: '' };
+
+  try {
+    const url = `${WIKIPEDIA_API}?action=query&titles=${encodeURIComponent(names.slice(0, 6).join('|'))}&prop=extracts&exintro=1&explaintext=1&exsentences=1&redirects=1&format=json`;
+    const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
+
+    const genderByLowerName = new Map<string, 'male' | 'female'>();
+    for (const page of Object.values(data.query?.pages || {})) {
+      const ext = (page.extract || '').toLowerCase();
+      if (!ext) continue;
+      const key = page.title.toLowerCase();
+      if (/\bactress\b/.test(ext) || /\bshe\b/.test(ext)) {
+        genderByLowerName.set(key, 'female');
+      } else if (/\bactor\b/.test(ext) || /\bhe\b/.test(ext)) {
+        genderByLowerName.set(key, 'male');
       }
+    }
+
+    let hero = '';
+    let heroine = '';
+    for (const name of names) {
+      const lower = name.toLowerCase();
+      const gender =
+        genderByLowerName.get(lower) ||
+        Array.from(genderByLowerName.entries()).find(([k]) => k.includes(lower) || lower.includes(k))?.[1];
+      if (!hero && gender === 'male') hero = name;
+      else if (!heroine && gender === 'female') heroine = name;
       if (hero && heroine) break;
     }
 
-    if (!hero && castIds[0]) {
-      hero = entities[castIds[0]]?.labels?.en?.value || '';
-    }
-    if (!heroine && castIds[1]) {
-      const fallback = entities[castIds[1]]?.labels?.en?.value || '';
-      if (fallback !== hero) heroine = fallback;
-    }
+    if (!hero) hero = names[0];
+    if (!heroine) heroine = names.find((n) => n !== hero) || '';
+    return { hero, heroine };
+  } catch {
+    return { hero: names[0] || '', heroine: names[1] || '' };
   }
+}
 
-  const hints: { label: string; value: string }[] = [{ label: 'Industry', value: industryLabel(industry) }];
+async function getWikipediaMovieDetails(pageTitle: string): Promise<MovieDetails | null> {
+  const url = `${WIKIPEDIA_API}?action=query&titles=${encodeURIComponent(pageTitle)}&prop=revisions|extracts&rvprop=content&rvsection=0&exintro=1&explaintext=1&exsentences=2&redirects=1&format=json`;
+  const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
+  const page = Object.values(data.query?.pages || {})[0];
+  if (!page || !page.title || page.title.startsWith('List of ')) return null;
+
+  const wikitext = page.revisions?.[0]?.['*'] || '';
+  const extract = page.extract || '';
+  const starring = parseStarringFromWikitext(wikitext);
+  if (starring.length === 0) return null;
+
+  const { hero, heroine } = await resolveHeroAndHeroineFromNames(starring);
+  const title = cleanWikiFilmTitle(page.title);
+  const year = extractYearFromText(`${page.title} ${extract}`);
+  const industry = detectIndustryFromText(`${extract} ${parseInfoboxField(wikitext, 'language')}`);
+  const genre = parseInfoboxField(wikitext, 'genre')
+    .split(',')
+    .map((g) => g.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .join(', ');
+
+  const hints: { label: string; value: string }[] = [
+    { label: 'Industry', value: industryLabel(industry) },
+  ];
   if (year) hints.push({ label: 'Release Year', value: year });
+  if (genre) hints.push({ label: 'Genre', value: genre });
 
   return {
-    id: `wd:${qid}`,
+    id: `wiki:${page.title}`,
     title,
     hero,
     heroine,
@@ -459,42 +697,105 @@ export async function searchMovies(
     return searchCatalog('', industry);
   }
 
+  const cacheKey = `${industry}:${trimmed.toLowerCase()}`;
+  const cached = getCached(searchCache, cacheKey);
+  if (cached) return cached;
+
   const catalogMatches = searchCatalog(trimmed, industry);
   const tmdbKey = getTmdbKey();
 
   if (tmdbKey) {
     try {
       const tmdbResults = await searchTmdb(trimmed, industry, tmdbKey);
-      if (tmdbResults.length > 0) return tmdbResults;
+      if (tmdbResults.length > 0) {
+        setCached(searchCache, cacheKey, tmdbResults, 5 * 60 * 1000);
+        return tmdbResults;
+      }
     } catch (err) {
       console.warn('TMDB search failed, falling back:', err);
     }
   }
 
-  try {
-    const wikiResults = await searchWikidata(trimmed, industry);
-    const seen = new Set(catalogMatches.map((m) => m.title.toLowerCase()));
-    const combined = [
-      ...catalogMatches,
-      ...wikiResults.filter((w) => !seen.has(w.title.toLowerCase())),
-    ];
-    if (combined.length > 0) return combined.slice(0, 8);
-  } catch (err) {
-    console.warn('Wikidata search failed, using catalog fallback:', err);
+  const [wikiSettled, imdbSettled] = await Promise.allSettled([
+    searchWikipediaMovies(trimmed, industry),
+    industry === 'all' || industry === 'hollywood'
+      ? searchImdbMovies(trimmed)
+      : Promise.resolve([] as MovieSuggestion[]),
+  ]);
+
+  const wikiResults = wikiSettled.status === 'fulfilled' ? wikiSettled.value : [];
+  const imdbResults = imdbSettled.status === 'fulfilled' ? imdbSettled.value : [];
+
+  const seen = new Set<string>();
+  const combined: MovieSuggestion[] = [];
+  for (const item of [...catalogMatches, ...wikiResults, ...imdbResults]) {
+    const key = `${item.title.toLowerCase()}:${item.year}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    combined.push(item);
   }
 
-  return catalogMatches;
+  const finalResults = combined.slice(0, 10);
+  if (finalResults.length > 0) {
+    setCached(searchCache, cacheKey, finalResults, 5 * 60 * 1000);
+  }
+  return finalResults;
 }
 
 export async function getMovieDetails(id: string): Promise<MovieDetails | null> {
+  const cached = getCached(detailsCache, id);
+  if (cached) return cached;
+
   if (id.startsWith('tmdb:')) {
     const tmdbKey = getTmdbKey();
     if (!tmdbKey) return null;
-    return getTmdbDetails(id.slice(5), tmdbKey);
+    const details = await getTmdbDetails(id.slice(5), tmdbKey);
+    setCached(detailsCache, id, details, 30 * 60 * 1000);
+    return details;
   }
 
-  if (id.startsWith('wd:')) {
-    return getWikidataDetails(id.slice(3));
+  if (id.startsWith('wiki:')) {
+    const details = await getWikipediaMovieDetails(id.slice(5));
+    if (details) setCached(detailsCache, id, details, 30 * 60 * 1000);
+    return details;
+  }
+
+  if (id.startsWith('imdb:')) {
+    const [titleWithYear, castCsv] = id.slice(5).split('::');
+    const yearMatch = titleWithYear.match(/\((\d{4})\)$/);
+    const year = yearMatch ? yearMatch[1] : '';
+    const title = titleWithYear.replace(/\s*\(\d{4}\)$/, '').trim();
+
+    // Try Wikipedia first for cleaner language/cast metadata, fallback to IMDb cast string
+    try {
+      const wikiMatches = await searchWikipediaMovies(title, 'all');
+      if (wikiMatches[0]) {
+        const wikiDetails = await getWikipediaMovieDetails(wikiMatches[0].id.slice(5));
+        if (wikiDetails && wikiDetails.hero && wikiDetails.heroine) {
+          setCached(detailsCache, id, wikiDetails, 30 * 60 * 1000);
+          return wikiDetails;
+        }
+      }
+    } catch {
+      // fallback below
+    }
+
+    const names = (castCsv || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const { hero, heroine } = await resolveHeroAndHeroineFromNames(names);
+    const details: MovieDetails = {
+      id,
+      title,
+      hero,
+      heroine,
+      year,
+      industry: 'other',
+      hints: year ? [{ label: 'Release Year', value: year }] : [],
+    };
+    setCached(detailsCache, id, details, 30 * 60 * 1000);
+    return details;
   }
 
   const cat = CURATED_CATALOG.find((m) => m.id === id);
@@ -515,6 +816,49 @@ export async function getMovieDetails(id: string): Promise<MovieDetails | null> 
   };
 }
 
+async function getRandomWikipediaCategoryMovie(
+  industry: Exclude<MovieIndustry, 'all'>,
+  excludedSet: Set<string>
+): Promise<MovieDetails | null> {
+  const categories = WIKIPEDIA_CATEGORIES[industry];
+  if (!categories || categories.length === 0) return null;
+
+  const pickedCat = categories[Math.floor(Math.random() * categories.length)];
+  let titles = getCached(categoryPoolCache, pickedCat);
+
+  if (!titles) {
+    const url = `${WIKIPEDIA_API}?action=query&list=categorymembers&cmtitle=${encodeURIComponent(pickedCat)}&cmlimit=100&cmnamespace=0&format=json`;
+    const data = await fetchJson<WikipediaQueryResponse>(url, { 'User-Agent': USER_AGENT });
+    titles = (data.query?.categorymembers || [])
+      .map((m) => m.title)
+      .filter((t) => !t.startsWith('List of ') && !t.startsWith('Template:'));
+    if (titles.length > 0) {
+      setCached(categoryPoolCache, pickedCat, titles, 60 * 60 * 1000);
+    }
+  }
+
+  if (!titles || titles.length === 0) return null;
+
+  const candidates = titles
+    .filter((t) => !excludedSet.has(cleanWikiFilmTitle(t).toLowerCase()))
+    .sort(() => Math.random() - 0.5)
+    .slice(0, 4);
+
+  for (const title of candidates) {
+    try {
+      const details = await getWikipediaMovieDetails(title);
+      if (details && details.hero && details.heroine && details.title) {
+        if (details.industry === 'other') details.industry = industry;
+        return details;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+
+  return null;
+}
+
 export async function getRandomMovie(
   rawIndustry?: string,
   excludeTitles: string[] = []
@@ -523,14 +867,15 @@ export async function getRandomMovie(
   const tmdbKey = getTmdbKey();
   const excludedSet = new Set(excludeTitles.map((t) => t.trim().toLowerCase()));
 
+  const targetIndustry: Exclude<MovieIndustry, 'all'> =
+    industry === 'all'
+      ? (['hollywood', 'kollywood', 'tollywood', 'bollywood', 'mollywood', 'sandalwood'][
+          Math.floor(Math.random() * 6)
+        ] as Exclude<MovieIndustry, 'all'>)
+      : industry;
+
   if (tmdbKey) {
     try {
-      const targetIndustry =
-        industry === 'all'
-          ? (['hollywood', 'kollywood', 'tollywood', 'bollywood', 'mollywood', 'sandalwood'][
-              Math.floor(Math.random() * 6)
-            ] as Exclude<MovieIndustry, 'all'>)
-          : industry;
       const lang = INDUSTRY_TO_LANGUAGE[targetIndustry];
       const minVotes = lang === 'en' ? 300 : 15;
       const pages = [1, 2, 3, 4, 5].sort(() => Math.random() - 0.5).slice(0, 2);
@@ -551,7 +896,20 @@ export async function getRandomMovie(
         }
       }
     } catch (err) {
-      console.warn('TMDB random movie failed, using catalog fallback:', err);
+      console.warn('TMDB random movie failed, falling back:', err);
+    }
+  }
+
+  // Mix curated popular movies with Wikipedia's large category pool (hundreds of films per industry)
+  const useWikiPool = Math.random() < 0.7;
+  if (useWikiPool) {
+    try {
+      const wikiMovie = await getRandomWikipediaCategoryMovie(targetIndustry, excludedSet);
+      if (wikiMovie) {
+        return wikiMovie;
+      }
+    } catch (err) {
+      console.warn('Wikipedia random movie failed, using curated catalog:', err);
     }
   }
 
@@ -564,7 +922,6 @@ export async function getRandomMovie(
     (m) => !excludedSet.has(m.title.trim().toLowerCase())
   );
 
-  // If user exhausted all movies in this industry, pick strictly the oldest played movie
   let pool = unseenPool;
   if (pool.length === 0) {
     const recentOrder = new Map<string, number>();

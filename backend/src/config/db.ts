@@ -5,30 +5,46 @@ export async function connectDB(): Promise<void> {
   if (!uri) {
     throw new Error('MONGODB_URI is not defined in environment');
   }
-  try {
-    await mongoose.connect(uri);
-    console.log('MongoDB connected successfully');
-    // Drop legacy email unique index if migrating from an older schema
-    try {
-      const usersCollection = mongoose.connection.collection('users');
-      const indexes = await usersCollection.indexes();
-      if (indexes.some((idx) => idx.name === 'email_1')) {
-        await usersCollection.dropIndex('email_1');
-        console.log('Dropped legacy users.email_1 index');
-      }
-    } catch {
-      // Collection may not exist yet; safe to ignore
-    }
-  } catch (error) {
-    console.error('MongoDB connection error:', error);
-    process.exit(1);
-  }
 
   mongoose.connection.on('error', (err) => {
     console.error('MongoDB connection error:', err);
   });
 
   mongoose.connection.on('disconnected', () => {
-    console.log('MongoDB disconnected');
+    console.warn('MongoDB disconnected — driver will attempt automatic reconnect');
   });
+
+  mongoose.connection.on('reconnected', () => {
+    console.log('MongoDB reconnected');
+  });
+
+  const maxAttempts = 5;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await mongoose.connect(uri, {
+        serverSelectionTimeoutMS: 10000,
+        socketTimeoutMS: 45000,
+        maxPoolSize: 10,
+      });
+      console.log('MongoDB connected successfully');
+
+      try {
+        const usersCollection = mongoose.connection.collection('users');
+        const indexes = await usersCollection.indexes();
+        if (indexes.some((idx) => idx.name === 'email_1')) {
+          await usersCollection.dropIndex('email_1');
+          console.log('Dropped legacy users.email_1 index');
+        }
+      } catch {
+        // Collection may not exist yet; safe to ignore
+      }
+      return;
+    } catch (error) {
+      console.error(`MongoDB connection attempt ${attempt}/${maxAttempts} failed:`, error);
+      if (attempt === maxAttempts) {
+        process.exit(1);
+      }
+      await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
+    }
+  }
 }

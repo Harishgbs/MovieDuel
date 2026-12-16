@@ -1,8 +1,11 @@
+import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Outlet } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { SocketProvider } from './context/SocketContext';
 import { GameProvider } from './context/GameContext';
 import { ProtectedRoute } from './components/layout/ProtectedRoute';
+import { NetworkBanner } from './components/layout/NetworkBanner';
+import { warmUpServer } from './lib/api';
 import { Landing } from './pages/Landing';
 import { Login } from './pages/Login';
 import { Signup } from './pages/Signup';
@@ -27,8 +30,13 @@ function ProtectedShell() {
 }
 
 function App() {
+  useEffect(() => {
+    warmUpServer();
+  }, []);
+
   return (
     <BrowserRouter>
+      <NetworkBanner />
       <AuthProvider>
         <Routes>
           <Route path="/" element={<Landing />} />

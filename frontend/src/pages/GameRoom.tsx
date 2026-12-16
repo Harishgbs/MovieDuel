@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, FormEvent } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useGame } from '../hooks/useGame';
 import { useAuth } from '../context/AuthContext';
+import { useSocket } from '../context/SocketContext';
 import { useTimer } from '../hooks/useTimer';
 import { MaskedAnswer } from '../components/game/MaskedAnswer';
 import { GuessPanel } from '../components/game/GuessPanel';
@@ -13,11 +14,12 @@ import { Avatar } from '../components/ui/Avatar';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { Input } from '../components/ui/Input';
-import { Crown, Home, RefreshCw, Clock, Users, Zap, Loader2 } from 'lucide-react';
+import { Crown, Home, RefreshCw, Clock, Users, Zap, Loader2, WifiOff } from 'lucide-react';
 
 export function GameRoom() {
   const { roomCode } = useParams<{ roomCode: string }>();
   const { user } = useAuth();
+  const { connectionStatus, isOnline } = useSocket();
   const navigate = useNavigate();
   const {
     game,
@@ -197,6 +199,24 @@ export function GameRoom() {
             </div>
           )}
         </div>
+
+        {(!isOnline || connectionStatus !== 'connected') && (
+          <div className="bg-amber-500/15 border border-amber-500/40 rounded-xl p-3 text-sm text-amber-300 mb-4 flex items-center gap-2">
+            <WifiOff size={16} />
+            <span>
+              {!isOnline
+                ? 'You are offline. Reconnecting automatically when internet returns...'
+                : 'Reconnecting to live game room...'}
+            </span>
+          </div>
+        )}
+
+        {game.offlinePlayerIds.length > 0 && (
+          <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-3 text-sm text-yellow-300 mb-4 flex items-center gap-2">
+            <Loader2 size={16} className="animate-spin" />
+            <span>Opponent lost connection — waiting for them to reconnect...</span>
+          </div>
+        )}
 
         {game.error && (
           <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-3 text-sm text-red-400 mb-4">

@@ -10,11 +10,17 @@ export function useChat(roomCode?: string) {
   useEffect(() => {
     if (!socket) return;
 
-    socket.on('chat:message', (message: ChatMessage) => {
-      setMessages((prev) => [...prev, message]);
-    });
+    const onSynced = (data: { messages?: ChatMessage[] }) => {
+      if (Array.isArray(data.messages)) {
+        setMessages(data.messages);
+      }
+    };
 
-    socket.on('chat:typing', (data: { userId: string; username: string; typing: boolean }) => {
+    const onMessage = (message: ChatMessage) => {
+      setMessages((prev) => [...prev, message]);
+    };
+
+    const onTyping = (data: { userId: string; username: string; typing: boolean }) => {
       setTypingUsers((prev) => {
         if (data.typing) {
           const exists = prev.find((u) => u.userId === data.userId);
@@ -23,11 +29,16 @@ export function useChat(roomCode?: string) {
         }
         return prev.filter((u) => u.userId !== data.userId);
       });
-    });
+    };
+
+    socket.on('room:synced', onSynced);
+    socket.on('chat:message', onMessage);
+    socket.on('chat:typing', onTyping);
 
     return () => {
-      socket.off('chat:message');
-      socket.off('chat:typing');
+      socket.off('room:synced', onSynced);
+      socket.off('chat:message', onMessage);
+      socket.off('chat:typing', onTyping);
     };
   }, [socket]);
 

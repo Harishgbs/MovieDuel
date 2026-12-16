@@ -35,6 +35,13 @@ export interface IBuzzerState {
   attemptedPlayerIds: mongoose.Types.ObjectId[];
 }
 
+export interface IChatMessage {
+  userId: string;
+  username: string;
+  message: string;
+  timestamp: string;
+}
+
 export interface IRoom extends Document {
   code: string;
   hostId: mongoose.Types.ObjectId;
@@ -56,6 +63,7 @@ export interface IRoom extends Document {
   roundStartedAt?: Date;
   roundHistory: IRoundHistoryEntry[];
   buzzer: IBuzzerState;
+  messages: IChatMessage[];
   createdAt: Date;
   expiresAt: Date;
 }
@@ -156,6 +164,14 @@ const roomSchema = new Schema<IRoom>(
       activePlayerId: { type: Schema.Types.ObjectId, ref: 'User', default: null },
       attemptedPlayerIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
     },
+    messages: [
+      {
+        userId: String,
+        username: String,
+        message: String,
+        timestamp: String,
+      },
+    ],
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true }

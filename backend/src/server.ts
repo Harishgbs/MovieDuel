@@ -3,6 +3,7 @@ import http from 'http';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
+import mongoose from 'mongoose';
 import { Server } from 'socket.io';
 import dotenv from 'dotenv';
 import { connectDB } from './config/db';
@@ -50,16 +51,30 @@ const limiter = rateLimit({
 });
 app.use('/api/', limiter);
 
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    db: mongoose.connection.readyState === 1 ? 'connected' : 'reconnecting',
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.use('/api/', (req, res, next) => {
+  if (mongoose.connection.readyState !== 1) {
+    res.status(503).json({
+      message: 'Database is reconnecting. Please try again in a few seconds.',
+    });
+    return;
+  }
+  next();
+});
+
 app.use('/api/auth', authRoutes);
 app.use('/api/profile', profileRoutes);
 app.use('/api/leaderboard', leaderboardRoutes);
 app.use('/api/rooms', roomRoutes);
 app.use('/api/movies', movieRoutes);
 app.use('/api/single-player', singlePlayerRoutes);
-
-app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
-});
 
 io.use(async (socket, next) => {
   try {
@@ -91,10 +106,16 @@ io.on('connection', (socket) => {
   console.log(`User connected: ${socket.data.username} (${socket.id})`);
 
   gameHandler(io, socket);
-  chatHandler(socket);
+  chatHandler(io, socket);
 
   socket.on('disconnect', () => {
     console.log(`User disconnected: ${socket.data.username} (${socket.id})`);
+    if (socket.data.roomCode) {
+      socket.to(socket.data.roomCode).emit('room:player-status', {
+        userId: socket.data.userId,
+        online: false,
+      });
+    }
   });
 });
 

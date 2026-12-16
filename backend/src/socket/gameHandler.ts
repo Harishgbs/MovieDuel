@@ -295,18 +295,31 @@ export function gameHandler(io: Server, socket: Socket): void {
       const isHost = room.hostId.toString() === userId;
       const isGuest = room.guestId?.toString() === userId;
 
-      // Existing participant re-syncing (e.g. after navigating to /game/:roomCode)
+      // Existing participant re-syncing (e.g. after navigating or reconnecting)
       if (isHost || isGuest) {
         socket.join(code);
         socket.data.roomCode = code;
         const players = await getPlayersList(room);
+        const elapsedSec = room.roundStartedAt
+          ? Math.floor((Date.now() - room.roundStartedAt.getTime()) / 1000)
+          : 0;
+        const remainingTimer =
+          room.status === 'PLAYING' || room.status === 'BUZZER'
+            ? Math.max(1, room.roundTimer - elapsedSec)
+            : room.roundTimer;
+
+        socket.to(code).emit('room:player-status', {
+          userId,
+          online: true,
+        });
+
         socket.emit('room:synced', {
           code: room.code,
           status: room.status,
           industry: room.industry,
           currentRound: room.currentRound,
           maxRounds: room.maxRounds,
-          timer: room.roundTimer,
+          timer: remainingTimer,
           players,
           setterId: room.setterId?.toString() || null,
           guesserId: room.guesserId?.toString() || null,
@@ -315,6 +328,7 @@ export function gameHandler(io: Server, socket: Socket): void {
           maskedAnswers: buildMaskedAnswers(room),
           hints: room.hints,
           guesses: room.guesses,
+          messages: room.messages || [],
           roundHistory: room.roundHistory,
           buzzer: {
             activePlayerId: room.buzzer?.activePlayerId?.toString() || null,
